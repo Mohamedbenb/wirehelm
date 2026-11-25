@@ -95,7 +95,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     final swipe = await tester.startGesture(rect.center + const Offset(80, 0));
-    await swipe.moveBy(const Offset(100, -50));
+    for (var i = 0; i < 5; i++) {
+      await swipe.moveBy(const Offset(20, -10));
+    }
     await swipe.up();
     final relative = events.where((event) => event.$3 == 'relative');
     expect(relative, isNotEmpty);

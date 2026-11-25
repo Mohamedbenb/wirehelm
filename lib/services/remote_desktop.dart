@@ -13,7 +13,7 @@ import 'remote_media.dart';
 import 'wayland_access.dart';
 
 const windowsDesktopWorkerScript = r'''
-param([string]$root)
+param([string]$root, [int]$maxWidth=1280, [int]$fps=24, [int]$jpegQuality=80)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -129,16 +129,17 @@ public static class NcDesktopInput {
 }
 '@
 $bounds=[NcDesktopInput]::Bounds()
-$width=[Math]::Max(1,[int][Math]::Min(1280,$bounds.Width))
+$width=[Math]::Max(1,[int][Math]::Min($maxWidth,$bounds.Width))
 $height=[Math]::Max(1,[int][Math]::Round($bounds.Height*$width/$bounds.Width))
 $jpeg=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg' | Select-Object -First 1
-$quality=[System.Drawing.Imaging.EncoderParameters]::new(1); $quality.Param[0]=[System.Drawing.Imaging.EncoderParameter]::new([System.Drawing.Imaging.Encoder]::Quality,[long]58)
+$quality=[System.Drawing.Imaging.EncoderParameters]::new(1); $quality.Param[0]=[System.Drawing.Imaging.EncoderParameter]::new([System.Drawing.Imaging.Encoder]::Quality,[long]$jpegQuality)
 $frame=Join-Path $root 'frame.jpg'; $frameTmp=Join-Path $root 'frame.tmp'; $sequence=Join-Path $root 'frame.seq'; $sequenceTmp=Join-Path $root 'frame.seq.tmp'; $errorPath=Join-Path $root 'error.txt'; $heartbeat=Join-Path $root 'heartbeat'
 $seq=0; $nextControl=1
 try {
  # Activate the actual Windows pointer once; never synthesize activity from frame capture.
  try { [NcDesktopInput]::EnsureCursorVisible() } catch { [IO.File]::WriteAllText($errorPath,$_.Exception.Message) }
  while ($true) {
+  $frameClock=[Diagnostics.Stopwatch]::StartNew()
   if (-not (Test-Path $root) -or -not (Test-Path $heartbeat) -or (Get-Item $heartbeat).LastWriteTime -lt (Get-Date).AddSeconds(-6)) { break }
   # Apply queued controls before doing the next expensive screen capture so
   # clicks and pointer moves do not wait behind a full frame encode.
@@ -176,42 +177,54 @@ try {
    try {
     [NcDesktopInput]::Copy($graphics,$bounds)
     [NcDesktopInput]::DrawCursor($graphics,$bounds)
-    $scaled=[System.Drawing.Bitmap]::new($width,$height)
-    $scaledGraphics=[System.Drawing.Graphics]::FromImage($scaled)
-    try { $scaledGraphics.DrawImage($source,0,0,$width,$height); $scaled.Save($frameTmp,$jpeg,$quality) }
-    finally { $scaledGraphics.Dispose(); $scaled.Dispose() }
+    if($width -eq $bounds.Width) {
+     $source.Save($frameTmp,$jpeg,$quality)
+    } else {
+     $scaled=[System.Drawing.Bitmap]::new($width,$height)
+     $scaledGraphics=[System.Drawing.Graphics]::FromImage($scaled)
+     try {
+      $scaledGraphics.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+      $scaledGraphics.DrawImage($source,0,0,$width,$height)
+      $scaled.Save($frameTmp,$jpeg,$quality)
+     } finally { $scaledGraphics.Dispose(); $scaled.Dispose() }
+    }
    } finally { $graphics.Dispose(); $source.Dispose() }
    Move-Item -LiteralPath $frameTmp -Destination $frame -Force
    $seq++; [IO.File]::WriteAllText($sequenceTmp,[string]$seq); Move-Item -LiteralPath $sequenceTmp -Destination $sequence -Force
   } catch { [IO.File]::WriteAllText($errorPath,$_.Exception.Message); Start-Sleep -Milliseconds 300 }
-  Start-Sleep -Milliseconds 150
+  $remaining=[int][Math]::Ceiling(1000.0/$fps-$frameClock.Elapsed.TotalMilliseconds)
+  if($remaining -gt 0){Start-Sleep -Milliseconds $remaining}
  }
 } finally { [NcDesktopInput]::Release(); $quality.Dispose() }
 ''';
 
-enum DesktopStreamMode { balanced, responsive, dataSaver }
+enum DesktopStreamMode {
+  dataSaver(640, 58),
+  responsive(960, 72),
+  balanced(1280, 80),
+  fullHd(1920, 85),
+  quadHd(2560, 88);
 
-({int width, int fps, int quality}) _streamSettings(DesktopStreamMode mode) =>
-    switch (mode) {
-      DesktopStreamMode.balanced => (width: 1280, fps: 8, quality: 55),
-      DesktopStreamMode.responsive => (width: 960, fps: 30, quality: 44),
-      DesktopStreamMode.dataSaver => (width: 640, fps: 4, quality: 42),
-    };
+  const DesktopStreamMode(this.width, this.quality);
+  final int width;
+  final int quality;
+}
 
-String _windowsWorker(DesktopStreamMode mode) {
-  final settings = _streamSettings(mode);
-  return windowsDesktopWorkerScript
-      .replaceAll('[Math]::Min(1280,', '[Math]::Min(${settings.width},')
-      .replaceAll('[long]58', '[long]${settings.quality}')
-      .replaceAll(
-        'Start-Sleep -Milliseconds 150',
-        'Start-Sleep -Milliseconds ${1000 ~/ settings.fps}',
-      );
+enum DesktopFrameRate {
+  low(8),
+  standard(15),
+  balanced(24),
+  smooth(30),
+  fast(60);
+
+  const DesktopFrameRate(this.fps);
+  final int fps;
 }
 
 String windowsDesktopBootstrapScript({
   required String controlToken,
   DesktopStreamMode mode = DesktopStreamMode.balanced,
+  DesktopFrameRate rate = DesktopFrameRate.balanced,
 }) =>
     r'''
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
@@ -225,7 +238,7 @@ try {
  $workerPath=Join-Path $root 'desktop-worker.ps1'
  [IO.File]::WriteAllText($workerPath,[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__WORKER__')),[Text.UTF8Encoding]::new($true))
  $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0); $listener.Start(); $port=$listener.LocalEndpoint.Port
- $launcherPath=Join-Path $root 'launch.js'; $launchCommand='powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$workerPath+'" -root "'+$root+'"'; $launchJson=ConvertTo-Json -InputObject $launchCommand -Compress; $js='var s=new ActiveXObject("WScript.Shell");s.Run('+$launchJson+',0,true);'
+ $launcherPath=Join-Path $root 'launch.js'; $launchCommand='powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$workerPath+'" -root "'+$root+'" -maxWidth __WIDTH__ -fps __FPS__ -jpegQuality __QUALITY__'; $launchJson=ConvertTo-Json -InputObject $launchCommand -Compress; $js='var s=new ActiveXObject("WScript.Shell");s.Run('+$launchJson+',0,true);'
  [IO.File]::WriteAllText($launcherPath,$js,[Text.UTF8Encoding]::new($false))
  $principal=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
  $action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('//B //NoLogo "'+$launcherPath+'"')
@@ -257,8 +270,11 @@ finally {if($client){$client.Close()};if($listener){$listener.Stop()};Remove-Ite
 '''
         .replaceAll(
           '__WORKER__',
-          base64Encode(utf8.encode(_windowsWorker(mode))),
+          base64Encode(utf8.encode(windowsDesktopWorkerScript)),
         )
+        .replaceAll('__WIDTH__', mode.width.toString())
+        .replaceAll('__FPS__', rate.fps.toString())
+        .replaceAll('__QUALITY__', mode.quality.toString())
         .replaceAll('__CONTROL_TOKEN__', controlToken);
 
 Uint8List _powershellUtf16(String script) {
@@ -273,7 +289,11 @@ Uint8List _powershellUtf16(String script) {
 
 String _shellQuote(String text) => "'${text.replaceAll("'", "'\"'\"'")}'";
 
-const linuxDesktopCaptureScript = r'''
+String linuxDesktopCaptureScript(
+  DesktopStreamMode mode,
+  DesktopFrameRate rate,
+) =>
+    r'''
 set -eu
 command -v ffmpeg >/dev/null || { echo 'FFmpeg is not installed on the remote device.' >&2; exit 1; }
 command -v xrandr >/dev/null || { echo 'Live view currently needs an X11 desktop with xrandr.' >&2; exit 1; }
@@ -281,8 +301,15 @@ command -v xdotool >/dev/null || { echo 'Install xdotool on the remote Linux dev
 export DISPLAY=${DISPLAY:-:0}
 geometry=$(xrandr --current | sed -nE 's/^[^ ]+ connected (primary )?([0-9]+x[0-9]+).*/\2/p' | head -n 1)
 [ -n "$geometry" ] || { echo 'Could not detect an active X11 display.' >&2; exit 1; }
-exec ffmpeg -hide_banner -loglevel error -f x11grab -framerate 6 -video_size "$geometry" -i "$DISPLAY" -vf "scale='min(1280,iw)':-2,fps=6" -q:v 8 -f image2pipe -vcodec mjpeg pipe:1
-''';
+exec ffmpeg -hide_banner -loglevel error -f x11grab -framerate __FPS__ -video_size "$geometry" -i "$DISPLAY" -vf "scale='min(__WIDTH__,iw)':-2:flags=lanczos" -pix_fmt __FORMAT__ -q:v __QUANTIZER__ -f image2pipe -vcodec mjpeg pipe:1
+'''
+        .replaceAll('__WIDTH__', mode.width.toString())
+        .replaceAll('__FPS__', rate.fps.toString())
+        .replaceAll('__FORMAT__', mode.quality >= 80 ? 'yuvj444p' : 'yuvj420p')
+        .replaceAll(
+          '__QUANTIZER__',
+          ((100 - mode.quality) / 3).round().toString(),
+        );
 
 const linuxDesktopInputScript = r'''
 set -eu
@@ -315,7 +342,7 @@ class RemoteDesktopStream {
   final SshSession session;
   final _frames = StreamController<Uint8List>.broadcast();
   final _errors = StreamController<String>.broadcast();
-  final _jpeg = JpegFrames();
+  final _jpeg = JpegFrames(maxFrameBytes: 12 * 1024 * 1024);
   final _ready = Completer<void>();
   SSHSession? _exec;
   SSHSession? _inputChannel;
@@ -334,6 +361,7 @@ class RemoteDesktopStream {
   Timer? _limit;
   bool _windows = false, _stopped = false;
   final DesktopStreamMode mode;
+  final DesktopFrameRate rate;
   int _frameCount = 0, _lastFrameSequence = 0;
   String? _error;
 
@@ -341,6 +369,7 @@ class RemoteDesktopStream {
     required this.device,
     required this.session,
     this.mode = DesktopStreamMode.balanced,
+    this.rate = DesktopFrameRate.balanced,
   });
   Stream<Uint8List> get frames => _frames.stream;
   Stream<String> get errors => _errors.stream;
@@ -374,6 +403,7 @@ class RemoteDesktopStream {
       final script = windowsDesktopBootstrapScript(
         controlToken: token,
         mode: mode,
+        rate: rate,
       );
       const bootstrap =
           r"$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; $s=[Console]::In.ReadLine(); & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))))";
@@ -447,15 +477,7 @@ class RemoteDesktopStream {
     });
     await inputReady.future.timeout(const Duration(seconds: 10));
     if (_stopped) return;
-    final settings = _streamSettings(mode);
-    final captureScript = linuxDesktopCaptureScript
-        .replaceAll('framerate 6', 'framerate ${settings.fps}')
-        .replaceAll('fps=6', 'fps=${settings.fps}')
-        .replaceAll('min(1280,iw)', 'min(${settings.width},iw)')
-        .replaceAll(
-          '-q:v 8',
-          '-q:v ${((100 - settings.quality) / 5).round().clamp(2, 15)}',
-        );
+    final captureScript = linuxDesktopCaptureScript(mode, rate);
     final quoted = _shellQuote(linuxDesktopEnvironment + captureScript);
     final channel = await client.execute('sh -lc $quoted');
     if (_stopped) {
@@ -491,10 +513,9 @@ class RemoteDesktopStream {
       session,
       WaylandAccessMode.desktop,
     );
-    final settings = _streamSettings(mode);
     final command = await waylandWorkerCommand(
       mode: 'desktop',
-      args: [settings.width, settings.fps, settings.quality],
+      args: [mode.width, rate.fps, mode.quality],
     );
     if (_stopped) return;
     final channel = await client.execute(command);

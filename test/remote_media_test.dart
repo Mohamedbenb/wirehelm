@@ -51,6 +51,24 @@ void main() {
       ]);
     },
   );
+  test(
+    'fragmented JPEG reads stay bounded and recover after oversize frames',
+    () {
+      final frames = JpegFrames(maxFrameBytes: 6);
+      expect(frames.add([0xff, 0xd8, 0xff]), isEmpty);
+      expect(frames.add([0x00, 0xff]), isEmpty);
+      expect(frames.add([0xd9]), [
+        [0xff, 0xd8, 0xff, 0, 0xff, 0xd9],
+      ]);
+      expect(
+        () => frames.add([0xff, 0xd8, 0, 0, 0, 0xff, 0xd9]),
+        throwsStateError,
+      );
+      expect(frames.add([0, 0xff, 0xd8, 0xff, 0xd9]), [
+        [0xff, 0xd8, 0xff, 0xd9],
+      ]);
+    },
+  );
   test('device names are quoted and unsafe Windows expansion rejected', () {
     expect(mediaQuote("Camera's input", false), contains("'\"'\"'"));
     expect(() => mediaQuote('%PATH%', true), throwsArgumentError);

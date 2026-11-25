@@ -154,6 +154,7 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
       final now = DateTime.now();
       if (_lastMove == null || now.difference(_lastMove!) >= _moveInterval) {
         _lastMove = now;
+        _previousPosition = event.localPosition;
         if (widget.mode == DesktopInputMode.pointer) {
           _sendRelative(event.localPosition - previous, size);
         } else {
@@ -161,7 +162,6 @@ class _DesktopSurfaceState extends State<DesktopSurface> {
         }
       }
     }
-    _previousPosition = event.localPosition;
   }
 
   void _finishPointer(int pointer, Offset position, Size size) {

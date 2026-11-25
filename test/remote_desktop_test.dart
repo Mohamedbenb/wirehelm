@@ -50,11 +50,17 @@ void main() {
   );
 
   test('Linux stream documents its X11 tools and bounded JPEG capture', () {
-    expect(linuxDesktopCaptureScript, contains('ffmpeg'));
-    expect(linuxDesktopCaptureScript, contains('xrandr'));
-    expect(linuxDesktopCaptureScript, contains('xdotool'));
-    expect(linuxDesktopCaptureScript, contains('framerate 6'));
-    expect(linuxDesktopCaptureScript, contains('image2pipe'));
+    final capture = linuxDesktopCaptureScript(
+      DesktopStreamMode.fullHd,
+      DesktopFrameRate.smooth,
+    );
+    expect(capture, contains('ffmpeg'));
+    expect(capture, contains('min(1920,iw)'));
+    expect(capture, contains('-pix_fmt yuvj444p -q:v 5'));
+    expect(capture, contains('xrandr'));
+    expect(capture, contains('xdotool'));
+    expect(capture, contains('framerate 30'));
+    expect(capture, contains('image2pipe'));
     expect(linuxDesktopInputScript, contains('xdotool'));
     expect(linuxDesktopInputScript, contains('while IFS='));
     expect(linuxDesktopInputScript, contains('mousedown'));

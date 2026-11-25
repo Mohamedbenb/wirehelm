@@ -26,6 +26,21 @@ def options(**values):
     return {key: GLib.Variant(sig, value) for key, (sig, value) in values.items()}
 
 
+def video_encoding(width, fps, quality, use_jpegenc):
+    # Negotiate with the physical PipeWire frame. Portal geometry is for input
+    # coordinates and may be smaller on a fractionally scaled display.
+    chroma = "Y444" if quality >= 80 else "I420"
+    quantizer = max(2, min(30, round((100 - quality) / 3)))
+    encoder = (f"jpegenc quality={quality}" if use_jpegenc else
+               f"avenc_mjpeg pass=quant quantizer={quantizer} qmin={quantizer} qmax={quantizer}")
+    return (
+        "queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
+        f"videorate drop-only=true max-rate={fps} ! videoconvertscale ! "
+        f"video/x-raw,format={chroma},width=(int)[1,{width}],pixel-aspect-ratio=1/1 ! "
+        f"{encoder}"
+    )
+
+
 class Desktop:
     def __init__(self):
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -196,15 +211,9 @@ class Desktop:
         if not size or min(size) < 2:
             raise RuntimeError("KDE did not report the shared display size.")
         self.width, self.height = size
-        out_width = min(width, self.width) // 2 * 2
-        out_height = max(2, round(out_width * self.height / self.width / 2) * 2)
         Gst.init(None)
-        encoder = (
-            f"jpegenc quality={quality}" if Gst.ElementFactory.find("jpegenc")
-            else "avenc_mjpeg" if Gst.ElementFactory.find("avenc_mjpeg")
-            else None
-        )
-        if not encoder:
+        use_jpegenc = Gst.ElementFactory.find("jpegenc") is not None
+        if not use_jpegenc and not Gst.ElementFactory.find("avenc_mjpeg"):
             raise RuntimeError("Install gst-plugins-good or gst-libav for desktop streaming.")
         fd_result, fds = self.bus.call_with_unix_fd_list_sync(
             PORTAL, ROOT, CAST, "OpenPipeWireRemote",
@@ -214,10 +223,8 @@ class Desktop:
         self.fd = fds.get(fd_result.unpack()[0])
         self.pipeline = Gst.parse_launch(
             f"pipewiresrc fd={self.fd} path={self.node} do-timestamp=true ! "
-            "queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
-            "videoconvert ! videoscale ! videorate drop-only=true ! "
-            f"video/x-raw,format=I420,width={out_width},height={out_height},"
-            f"framerate={fps}/1,pixel-aspect-ratio=1/1 ! {encoder} ! fdsink fd=1 sync=false"
+            + video_encoding(width, fps, quality, use_jpegenc)
+            + " ! fdsink fd=1 sync=false"
         )
         bus = self.pipeline.get_bus()
         bus.add_signal_watch()

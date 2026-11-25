@@ -122,29 +122,53 @@ String mediaCaptureCommand(MediaInput input, bool windows) {
       : command;
 }
 
-// JPEG markers may straddle SSH packets. Bound memory if a capture is corrupt.
+// Carry marker state across SSH chunks so larger JPEGs are scanned only once.
 class JpegFrames {
-  final List<int> _buffer = [];
+  JpegFrames({this.maxFrameBytes = 4 * 1024 * 1024});
+  final int maxFrameBytes;
+  final _frame = BytesBuilder();
+  bool _inside = false, _markerPrefix = false;
+
   List<Uint8List> add(List<int> bytes) {
-    _buffer.addAll(bytes);
     final frames = <Uint8List>[];
-    while (true) {
-      var start = -1, end = -1;
-      for (var i = 0; i + 1 < _buffer.length; i++) {
-        if (start < 0 && _buffer[i] == 255 && _buffer[i + 1] == 216) start = i;
-        if (start >= 0 && _buffer[i] == 255 && _buffer[i + 1] == 217) {
-          end = i + 2;
-          break;
-        }
+    var start = 0;
+    var offset = 0;
+    while (offset < bytes.length) {
+      if (!_markerPrefix) {
+        final marker = bytes.indexOf(0xff, offset);
+        if (marker < 0) break;
+        offset = marker + 1;
+        _markerPrefix = true;
+        continue;
       }
-      if (end < 0) break;
-      frames.add(Uint8List.fromList(_buffer.sublist(start, end)));
-      _buffer.removeRange(0, end);
+      final marker = bytes[offset++];
+      _markerPrefix = marker == 0xff;
+      if (!_inside && marker == 0xd8) {
+        _inside = true;
+        _frame.addByte(0xff);
+        start = offset - 1;
+      } else if (_inside && marker == 0xd9) {
+        _append(bytes, start, offset);
+        frames.add(_frame.takeBytes());
+        _inside = false;
+      }
     }
-    if (_buffer.length > 4 * 1024 * 1024) {
-      _buffer.clear();
-      throw StateError('Camera frame exceeded 4 MB.');
-    }
+    if (_inside) _append(bytes, start, bytes.length);
     return frames;
+  }
+
+  void _append(List<int> bytes, int start, int end) {
+    if (_frame.length + end - start > maxFrameBytes) {
+      _inside = _markerPrefix = false;
+      _frame.clear();
+      throw StateError('JPEG frame exceeds the capture size limit.');
+    }
+    if (start == 0 && end == bytes.length) {
+      _frame.add(bytes);
+    } else if (bytes is Uint8List) {
+      _frame.add(Uint8List.sublistView(bytes, start, end));
+    } else {
+      _frame.add(bytes.sublist(start, end));
+    }
   }
 }

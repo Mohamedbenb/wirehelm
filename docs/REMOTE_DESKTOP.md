@@ -1,4 +1,12 @@
-# Remote desktop cursor investigation
+# Live desktop
+
+## Stream and controls
+
+Open **Live desktop → Live desktop options** before or during a session. Wirehelm remembers the maximum capture width, frame rate limit, pointer mode and sensitivity for each device. Capture defaults to 1920 pixels wide at up to 24 fps. Choose 640, 960, 1280, 1920 or 2560 pixels and independently select 8, 15, 24, 30 or 60 fps. The options show the dimensions of the last decoded frame. The host, network and phone determine the delivered frame rate. Saving a new resolution or frame rate restarts capture once.
+
+Fullscreen keeps the desktop’s aspect ratio and gives the controls a separate scrollable strip. Opening the notification drawer or an Edge overlay can take focus while capture continues. Leaving the page ends the session. If Android fully backgrounds the app, capture stops after four seconds. The existing ten-minute session limit still applies.
+
+On KDE Wayland the portal supplies input coordinates. The encoder scales from the actual PipeWire video dimensions, drops excess frames before scaling and uses fixed JPEG quality with either supported encoder. The higher resolution presets preserve full color detail for text. Windows and X11 use the same width and frame-rate choices. [CachyOS setup](CACHYOS_DESKTOP.md)
 
 ## Missing Windows pointer (2026-11-16)
 
