@@ -34,6 +34,9 @@ def video_encoding(width, fps, quality, use_jpegenc):
     encoder = (f"jpegenc quality={quality}" if use_jpegenc else
                f"avenc_mjpeg pass=quant quantizer={quantizer} qmin={quantizer} qmax={quantizer}")
     return (
+        # PipeWire can offer open-ended geometry during renegotiation. Bound
+        # the source and fix its pixel aspect before the scaler computes a size.
+        "video/x-raw,width=(int)[1,32768],height=(int)[1,32768],pixel-aspect-ratio=1/1 ! "
         "queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
         f"videorate drop-only=true max-rate={fps} ! videoconvertscale ! "
         f"video/x-raw,format={chroma},width=(int)[1,{width}],pixel-aspect-ratio=1/1 ! "
@@ -230,7 +233,10 @@ class Desktop:
         bus.add_signal_watch()
 
         def failed(_bus, message):
-            self.failure = f"Desktop video failed: {message.parse_error()[0].message}"
+            if self.failure is None:
+                factory = message.src.get_factory() if isinstance(message.src, Gst.Element) else None
+                stage = factory.get_name() if factory else "GStreamer"
+                self.failure = f"Desktop video failed ({stage}): {message.parse_error()[0].message}"
             self.stop()
 
         bus.connect("message::error", failed)

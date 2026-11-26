@@ -6,7 +6,7 @@ Open **Live desktop → Live desktop options** before or during a session. Wireh
 
 Fullscreen keeps the desktop’s aspect ratio and gives the controls a separate scrollable strip. Opening the notification drawer or an Edge overlay can take focus while capture continues. Leaving the page ends the session. If Android fully backgrounds the app, capture stops after four seconds. The existing ten-minute session limit still applies.
 
-On KDE Wayland the portal supplies input coordinates. The encoder scales from the actual PipeWire video dimensions, drops excess frames before scaling and uses fixed JPEG quality with either supported encoder. The higher resolution presets preserve full color detail for text. Windows and X11 use the same width and frame-rate choices. [CachyOS setup](CACHYOS_DESKTOP.md)
+On KDE Wayland the portal supplies input coordinates. The encoder scales from the actual PipeWire video dimensions, drops excess frames before scaling and uses fixed JPEG quality with either supported encoder. The higher resolution presets preserve full color detail for text. The capture worker requests square pixels and bounds the input dimensions so GStreamer can renegotiate the frame size during startup. Windows and X11 use the same width and frame-rate choices. [CachyOS setup](CACHYOS_DESKTOP.md)
 
 ## Missing Windows pointer (2026-11-16)
 
