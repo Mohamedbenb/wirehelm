@@ -32,7 +32,6 @@ class RemoteKeyboardScreen extends StatefulWidget {
 class _RemoteKeyboardScreenState extends State<RemoteKeyboardScreen> {
   final text = TextEditingController();
   final _wayland = WaylandKeyboard();
-  bool _terminalPaste = false;
   bool _isWayland = false;
   bool busy = false;
   bool failed = false;
@@ -168,7 +167,11 @@ class _RemoteKeyboardScreenState extends State<RemoteKeyboardScreen> {
     super.dispose();
   }
 
-  Future<void> send({String? key, String? shortcut}) async {
+  Future<void> send({
+    String? key,
+    String? shortcut,
+    bool terminalPaste = false,
+  }) async {
     if (busy) return;
     final value = text.text;
     final sendingText = key == null && shortcut == null;
@@ -196,7 +199,7 @@ class _RemoteKeyboardScreenState extends State<RemoteKeyboardScreen> {
         shortcut: shortcut,
         text: sendingText ? value : null,
         wayland: _wayland,
-        terminalPaste: _terminalPaste,
+        terminalPaste: terminalPaste,
         onPermission: (restoring) {
           if (mounted) {
             setState(() {
@@ -230,15 +233,6 @@ class _RemoteKeyboardScreenState extends State<RemoteKeyboardScreen> {
       }
     } finally {
       if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<void> _sendToTerminal() async {
-    _terminalPaste = true;
-    try {
-      await send();
-    } finally {
-      _terminalPaste = false;
     }
   }
 
@@ -304,8 +298,9 @@ class _RemoteKeyboardScreenState extends State<RemoteKeyboardScreen> {
           'Restore last sent text brings your last draft back.\n\n'
           'On KDE Wayland, approve access on the PC when prompted. Use the '
           'shield to remember approval for future sessions. Send text '
-          'sets the PC clipboard and presses Ctrl+V. Use Paste in terminal for '
-          'Ctrl+Shift+V. X11 uses xdotool and Windows uses its signed-in desktop.',
+          'sets the PC clipboard and presses Shift+Insert for apps and terminals. '
+          'Paste in terminal uses Ctrl+Shift+V as an alternative. X11 uses xdotool '
+          'and Windows uses its signed-in desktop.',
         ),
       ),
       actions: [
@@ -774,7 +769,7 @@ class _RemoteKeyboardScreenState extends State<RemoteKeyboardScreen> {
                       builder: (context, value, child) => TextButton(
                         onPressed: busy || value.text.isEmpty
                             ? null
-                            : _sendToTerminal,
+                            : () => send(terminalPaste: true),
                         child: const Text('Paste in terminal'),
                       ),
                     ),

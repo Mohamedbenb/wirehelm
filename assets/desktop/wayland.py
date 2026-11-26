@@ -19,6 +19,8 @@ REQUEST = "org.freedesktop.portal.Request"
 MODIFIERS = {
     "ctrl": "Control_L", "alt": "Alt_L", "shift": "Shift_L", "super": "Super_L",
 }
+# Linux input-event codes for the layout-independent Shift+Insert paste chord.
+PASTE_KEYCODES = {"shift": 42, "Insert": 110}
 BUTTONS = {"left": 272, "right": 273, "middle": 274}
 
 
@@ -143,6 +145,9 @@ class Desktop:
                   (self.session, {}, *args))
 
     def key(self, name, pressed):
+        if name in PASTE_KEYCODES:
+            self.notify("NotifyKeyboardKeycode", "iu", PASTE_KEYCODES[name], int(pressed))
+            return
         symbol = self.keymap.xkb_keysym_from_name(
             MODIFIERS.get(name, name).encode("ascii"), 0,
         )
@@ -176,7 +181,7 @@ class Desktop:
                 "setClipboardContents", GLib.Variant("(s)", (value,)), None,
                 Gio.DBusCallFlags.NONE, 4000, None,
             )
-            self.chord("ctrl+shift+v" if event.get("terminalPaste") else "ctrl+v")
+            self.chord("ctrl+shift+v" if event.get("terminalPaste") else "shift+Insert")
         else:
             self.chord(event["key"])
 
