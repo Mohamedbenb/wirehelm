@@ -39,10 +39,32 @@ Future<bool> usesWayland(SshSession session) async {
   const probe =
       linuxDesktopEnvironment +
       r'''
-if [ -n "$WAYLAND_DISPLAY" ] && [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+case "$WAYLAND_DISPLAY" in
+  /*) socket=$WAYLAND_DISPLAY ;;
+  *) socket=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;;
+esac
+if [ -n "$WAYLAND_DISPLAY" ] && [ -S "$socket" ]; then
   printf '__WH_WAYLAND__\n'
 else
-  printf '__WH_X11__\n'
+  # An SSH login and the display manager can both exist before the user has
+  # a graphical session. Select X11 only when there is evidence for it.
+  uid=$(id -u)
+  graphical=$(loginctl show-user "$uid" -p Display --value 2>/dev/null) || graphical=
+  if [ -n "$graphical" ]; then
+    kind=$(loginctl show-session "$graphical" -p Type --value 2>/dev/null) || kind=
+    case "$kind" in
+      x11) printf '__WH_X11__\n'; exit 0 ;;
+      wayland) printf '__WH_NO_DESKTOP__\n'; exit 0 ;;
+    esac
+  fi
+  # Lightweight X11 desktops can run without logind or an imported DISPLAY.
+  export DISPLAY=${DISPLAY:-:0}
+  if xset q >/dev/null 2>&1 || xdpyinfo >/dev/null 2>&1 ||
+     xrandr --current >/dev/null 2>&1 || xdotool getdisplaygeometry >/dev/null 2>&1; then
+    printf '__WH_X11__\n'
+  else
+    printf '__WH_NO_DESKTOP__\n'
+  fi
 fi
 ''';
   final bytes = await session.run(
@@ -52,6 +74,12 @@ fi
   final result = utf8.decode(bytes, allowMalformed: true).trim();
   if (result == '__WH_WAYLAND__') return true;
   if (result == '__WH_X11__') return false;
+  if (result == '__WH_NO_DESKTOP__') {
+    throw StateError(
+      'No desktop is available for this SSH account. After a reboot, sign in '
+      'on the PC once, then try again.',
+    );
+  }
   throw StateError(
     result.isEmpty ? 'Could not detect a desktop session.' : result,
   );

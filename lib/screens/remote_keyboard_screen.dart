@@ -225,7 +225,7 @@ class _RemoteKeyboardScreenState extends State<RemoteKeyboardScreen> {
       if (mounted) {
         setState(() {
           failed = true;
-          message = '$e';
+          message = e is StateError ? e.message : '$e';
         });
       }
     } finally {

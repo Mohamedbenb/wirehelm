@@ -14,7 +14,7 @@ Open **Remote keyboard** and tap a key or send a draft. On KDE Wayland, approve 
 
 **Send text** sets the PC clipboard through Klipper and presses Ctrl+V. **Paste in terminal** uses Ctrl+Shift+V. Both retain the text in the PC clipboard, and Klipper may retain it in clipboard history. The phone clears the draft once the worker confirms it sent the shortcut. A receiving app can still decline paste.
 
-Requires a running Plasma session, Python with GObject bindings, and the KDE XDG Desktop Portal. Typical CachyOS packages are `python-gobject` and `xdg-desktop-portal-kde`. On X11, Wirehelm uses `xdotool`.
+Requires a running Plasma session, Python with GObject bindings, and the KDE XDG Desktop Portal. Typical CachyOS packages are `python-gobject` and `xdg-desktop-portal-kde`. On X11, Wirehelm uses `xdotool`. After a reboot, sign in on the PC once before using Remote keyboard or Live desktop. The Plasma login screen runs separately from your desktop. Once signed in, a locked session can be opened from **Controls → Power controls → Unlock PC**.
 
 ## Remember KDE approval
 

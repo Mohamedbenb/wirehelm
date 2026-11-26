@@ -2,7 +2,7 @@ name: remote_control
 description: "Wirehelm, an Android toolkit for SSH, device control and Pixel customization."
 publish_to: 'none'
 
-version: 1.38.33+339
+version: 1.38.34+340
 
 environment:
   sdk: ^3.13.4
