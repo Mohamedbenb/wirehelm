@@ -4,8 +4,10 @@ import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
 
+import '../devices/device_connection_service.dart';
 import '../models/device.dart';
 import '../ssh/ssh_session.dart';
+import '../ssh/ssh_session_manager.dart';
 import 'background_keep_alive.dart';
 import 'linux_desktop.dart';
 
@@ -85,6 +87,33 @@ if ([IO.Path]::GetDirectoryName(\$root).TrimEnd('\\') -eq \$temp -and [IO.Path]:
 }
 ''';
 
+bool clipboardPcConnected(Device device, SshSession? session) =>
+    session != null &&
+    session.isConnected &&
+    session.client?.isClosed == false &&
+    session.deviceId == device.id &&
+    session.configuredEndpoint == '${device.host}:${device.port}' &&
+    session.authenticatedUsername == device.username &&
+    (session.hostKeyIdentity?.isNotEmpty ?? false);
+
+Future<SshSession> connectClipboardPc(
+  Device device, {
+  required HostKeyVerifier verifyHostKey,
+}) async {
+  final session = sshSessions.sessionFor(device.id);
+  if (!clipboardPcConnected(device, session)) {
+    await DeviceConnectionService().connect(
+      device,
+      targetSession: session,
+      verifyHostKey: verifyHostKey,
+    );
+  }
+  if (!clipboardPcConnected(device, session)) {
+    throw StateError('Could not establish a verified SSH connection.');
+  }
+  return session;
+}
+
 bool validClipboardRoot(String root, String id, bool windows) {
   if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ||
       root.contains(RegExp(r'[\r\n\x00]'))) {
@@ -99,7 +128,7 @@ bool validClipboardRoot(String root, String id, bool windows) {
             .hasMatch(root);
 }
 
-/// Only the selected clip crosses an existing authenticated SSH/SFTP connection.
+/// Only the selected clip crosses the authenticated SSH/SFTP connection.
 /// Payload is a private temporary file, never embedded in shell command text.
 Future<void> sendClipboardToPc(
   Device device,
@@ -108,10 +137,12 @@ Future<void> sendClipboardToPc(
   required bool image,
   required String mime,
 }) => backgroundKeepAlive.protect('Send clipboard to PC', () async {
-  if (!session.isConnected ||
-      session.deviceId != device.id ||
-      session.client == null) {
-    throw StateError('Connect to this PC in Devices first.');
+  final client = session.client;
+  bool sameConnection() =>
+      identical(client, session.client) &&
+      clipboardPcConnected(device, session);
+  if (client == null || !sameConnection()) {
+    throw StateError('The PC connection changed. Select it again to retry.');
   }
   if (payload.isEmpty || payload.length > 8 * 1024 * 1024) {
     throw StateError('Clipboard item exceeds the transfer limit.');
@@ -141,6 +172,9 @@ Future<void> sendClipboardToPc(
   SftpClient? sftp;
   SftpFile? file;
   try {
+    if (!sameConnection()) {
+      throw StateError('The PC connection changed. Select it again to retry.');
+    }
     final output = utf8
         .decode(
           windows
@@ -169,7 +203,10 @@ Future<void> sendClipboardToPc(
       throw StateError('PC returned an invalid transfer folder.');
     }
     final path = '${root.replaceAll('\\', '/')}/payload.bin';
-    sftp = await session.client!.sftp().timeout(const Duration(seconds: 20));
+    if (!sameConnection()) {
+      throw StateError('The PC connection changed. Select it again to retry.');
+    }
+    sftp = await client.sftp().timeout(const Duration(seconds: 20));
     file = await sftp
         .open(
           path,
@@ -185,6 +222,9 @@ Future<void> sendClipboardToPc(
         .timeout(const Duration(seconds: 90));
     await file.close();
     file = null;
+    if (!sameConnection()) {
+      throw StateError('The PC connection changed. Select it again to retry.');
+    }
     String result;
     if (windows) {
       result = utf8.decode(
@@ -235,7 +275,9 @@ printf '__WH_CLIP_OK__'
       await file?.close();
     } catch (_) {}
     sftp?.close();
-    if (root != null && validClipboardRoot(root, id, windows)) {
+    if (root != null &&
+        sameConnection() &&
+        validClipboardRoot(root, id, windows)) {
       try {
         if (windows) {
           await session.runPowerShell(

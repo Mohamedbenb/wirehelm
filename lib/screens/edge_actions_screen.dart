@@ -35,6 +35,7 @@ class _EdgeActionsScreenState extends State<EdgeActionsScreen> {
   int iconSize = 24, columns = 0;
   String? error;
   String bulbDevice = '', pcDevice = '', keyboardDevice = '';
+  String administratorDevice = '';
   List<String> controls = List.of(defaultEdgeControls);
   List<Device> savedDevices = const [];
   @override
@@ -56,6 +57,7 @@ class _EdgeActionsScreenState extends State<EdgeActionsScreen> {
     bulbDevice = j['bulbDevice'] as String? ?? '';
     pcDevice = j['pcDevice'] as String? ?? '';
     keyboardDevice = j['keyboardDevice'] as String? ?? '';
+    administratorDevice = j['administratorDevice'] as String? ?? '';
     final savedControls = j['controls'] as List?;
     controls = savedControls == null
         ? List.of(defaultEdgeControls)
@@ -102,6 +104,8 @@ class _EdgeActionsScreenState extends State<EdgeActionsScreen> {
       if (bulbDevice.isNotEmpty) 'bulbDevice': bulbDevice,
       if (pcDevice.isNotEmpty) 'pcDevice': pcDevice,
       if (keyboardDevice.isNotEmpty) 'keyboardDevice': keyboardDevice,
+      if (administratorDevice.isNotEmpty)
+        'administratorDevice': administratorDevice,
       if (!listEquals(controls, defaultEdgeControls)) 'controls': controls,
     });
     setState(() {
@@ -321,6 +325,16 @@ class _EdgeActionsScreenState extends State<EdgeActionsScreen> {
           devices: savedDevices,
           change: (host) => keyboardDevice = host,
         ),
+        if (controls.contains(EdgePanelControl.administrator.id))
+          controlHost(
+            title: 'Administrator prompt on the Controls page',
+            prompt: 'Administrator prompt host',
+            hint: 'Choose the CachyOS PC that receives approval.',
+            empty: 'Add a CachyOS device first.',
+            selected: administratorDevice,
+            devices: savedDevices.where(isEdgePcHost).toList(),
+            change: (host) => administratorDevice = host,
+          ),
         const Text(
           'Narrow panels limit the columns to keep buttons usable. A tall action section scrolls. Edit-mode Save/Cancel and window Back/Add stay available. If Edit is hidden, long-press the panel to edit shortcuts. These settings do not change the glass material.',
         ),

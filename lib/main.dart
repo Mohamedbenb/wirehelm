@@ -80,8 +80,7 @@ class RemoteControlApp extends StatelessWidget {
 
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          backgroundColor: dark ? scheme.primaryContainer : accent,
-          foregroundColor: dark ? scheme.onPrimaryContainer : Colors.white,
+          minimumSize: const Size(48, 48),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
@@ -90,13 +89,14 @@ class RemoteControlApp extends StatelessWidget {
       ),
 
       floatingActionButtonTheme: FloatingActionButtonThemeData(
-        backgroundColor: dark ? scheme.primaryContainer : accent,
-        foregroundColor: dark ? scheme.onPrimaryContainer : Colors.white,
+        backgroundColor: scheme.primary,
+        foregroundColor: scheme.onPrimary,
       ),
 
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: accent,
+          minimumSize: const Size(48, 48),
+          foregroundColor: scheme.primary,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
@@ -116,18 +116,8 @@ class RemoteControlApp extends StatelessWidget {
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide(color: accent, width: 2),
+          borderSide: BorderSide(color: scheme.primary, width: 2),
         ),
-      ),
-
-      checkboxTheme: CheckboxThemeData(
-        fillColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) {
-            return accent;
-          }
-
-          return null;
-        }),
       ),
 
       bottomSheetTheme: BottomSheetThemeData(

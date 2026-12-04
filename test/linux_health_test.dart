@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_control/commands/default_commands.dart';
 import 'package:remote_control/models/device.dart';
@@ -93,6 +94,45 @@ class _WakePiSession extends ConnectedPiSession {
   }
 }
 
+class _Client extends Fake implements SSHClient {}
+
+class _ReadinessPcSession extends SshSession {
+  _ReadinessPcSession() : super(manageBackgroundKeepAlive: false);
+
+  @override
+  SSHClient? client = _Client();
+  @override
+  bool get isConnected => true;
+  @override
+  String get deviceId => 'cachyos';
+  @override
+  String get authenticatedUsername => 'owner';
+  @override
+  String? hostKeyIdentity = 'verified';
+
+  final visited = <String>[];
+
+  @override
+  Future<Uint8List> run(
+    String command, {
+    Uint8List? input,
+    Duration? timeout,
+  }) async {
+    if (command.contains('sudo -n -l')) {
+      visited.add('helper check');
+      expect(input, isNull);
+      return utf8.encode('available');
+    }
+    if (command == 'sh -s') {
+      visited.add('session state');
+      return utf8.encode('__WIREHELM_PLASMA__ sign-in\n');
+    }
+    expect(jsonDecode(utf8.decode(input!)), {'action': 'probe'});
+    visited.add('greeter probe');
+    return utf8.encode('no-greeter');
+  }
+}
+
 void main() {
   test('Linux health parses route results and Pi warning bits', () {
     final report = parseLinuxHealth(_report);
@@ -177,7 +217,14 @@ __RC_LINUX_HEALTH__\tthrottled\t0x50001
     );
     await tester.pumpAndSettle();
     expect(find.text('Network & Pi health'), findsOneWidget);
-    expect(find.text('Router response'), findsOneWidget);
+    final routerResponse = find.text('Router response');
+    await tester.scrollUntilVisible(routerResponse, 160);
+    await Scrollable.ensureVisible(
+      tester.element(routerResponse),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
+    expect(routerResponse.hitTestable(), findsOneWidget);
     await tester.scrollUntilVisible(find.text('PC access'), 220);
     expect(find.text('PC access'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Pi health'), 220);
@@ -236,8 +283,12 @@ __RC_LINUX_HEALTH__\tthrottled\t0x50001
     );
     await tester.pumpAndSettle();
     final open = find.text('Wake & open desktop');
-    await tester.scrollUntilVisible(open, 200);
-    await tester.pumpAndSettle();
+    expect(
+      find.byType(DropdownButtonFormField<Device>).hitTestable(),
+      findsOneWidget,
+    );
+    expect(open.hitTestable(), findsOneWidget);
+
     await tester.tap(open.hitTestable());
     await tester.pumpAndSettle();
     expect(session.steps, ['wake', 'probe', 'connect']);
@@ -245,4 +296,80 @@ __RC_LINUX_HEALTH__\tthrottled\t0x50001
     await tester.pumpWidget(const SizedBox());
     session.dispose();
   });
+
+  testWidgets(
+    'Pi readiness checks and cold-boot routing work without a Wake MAC',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      SharedPreferences.setMockInitialValues({});
+      const storage = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        expect(call.method, 'read');
+        expect((call.arguments as Map)['key'], startsWith('wayland_desktop_'));
+        return 'synthetic-token';
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      final pi = _WakePiSession(_report);
+      final pc = _ReadinessPcSession();
+      addTearDown(pi.dispose);
+      addTearDown(pc.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LinuxHealthScreen(
+            device: const Device(
+              id: 'pi',
+              name: 'Raspberry Pi',
+              host: '192.168.1.20',
+              port: 22,
+              username: 'pi',
+              shellStyle: 'linux',
+              commands: [],
+            ),
+            session: pi,
+            peerDevices: const [
+              Device(
+                id: 'cachyos',
+                name: 'CachyOS',
+                host: '192.168.1.30',
+                port: 22,
+                username: 'owner',
+                shellStyle: 'linux',
+                desktopProfile: 'cachyos',
+                commands: [],
+              ),
+            ],
+            onConnectPeer: (_) async => pc,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final check = find.text('Check remote access');
+      await tester.scrollUntilVisible(check, 160);
+      await tester.ensureVisible(check);
+      await tester.pumpAndSettle();
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(find.text('Installed · SSH permission found'), findsOneWidget);
+      expect(find.text('Saved on this phone'), findsOneWidget);
+      final open = find.text('Open desktop');
+      final page = tester.state<ScrollableState>(find.byType(Scrollable).first);
+      page.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      await tester.tap(open.hitTestable());
+      await tester.pumpAndSettle();
+      expect(pc.visited, ['helper check', 'session state', 'greeter probe']);
+      expect(pi.steps, isEmpty);
+      expect(
+        find.textContaining('physical Plasma sign-in screen is unavailable'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

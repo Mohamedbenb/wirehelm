@@ -57,6 +57,11 @@ class NativeTerminalBridge(messenger: BinaryMessenger) : PlatformViewFactory(Sta
         val values = args as Map<*, *>
         val session = sessions.getOrPut((values["id"] as Number).toInt()) { RemoteSession((values["id"] as Number).toInt()) }
         val view = TerminalView(context, null)
+        if (values["askLocalModel"] == true) {
+            view.askLocalModel = java.util.function.Consumer { text ->
+                channel.invokeMethod("askLocalModel", mapOf("id" to session.id, "text" to text))
+            }
+        }
         view.isFocusable = true
         view.isFocusableInTouchMode = true
         view.setTextSize(((values["fontSize"] as Number).toDouble() * context.resources.displayMetrics.density).toInt())

@@ -235,6 +235,11 @@ void main() {
       160,
       scrollable: tabScroll('tools'),
     );
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Network & Pi health')),
+      alignment: 0.5,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('Network & Pi health').hitTestable(), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Device information'),

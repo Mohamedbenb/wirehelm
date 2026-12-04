@@ -8,6 +8,7 @@ import '../models/remote_command.dart';
 import '../ssh/ssh_session.dart';
 import '../utils/sudo_command.dart';
 import 'linux_desktop.dart';
+import 'ssh_biometric_secret.dart';
 
 enum PlasmaPowerAction {
   lock('Lock', Icons.lock_outlined, 'lock'),
@@ -104,6 +105,7 @@ Future<bool> requestPlasmaPower(
       commandText: script,
       session: session,
       timeout: const Duration(seconds: 12),
+      deviceName: device.name,
     );
     if (response == null) return false;
     message = _decodePowerReply(response);
@@ -144,19 +146,56 @@ bool _needsPowerAuthorization(String message) => RegExp(
   caseSensitive: false,
 ).hasMatch(message);
 
-/// Executes an action already confirmed by the caller using existing host permissions.
-Future<void> sendConfirmedPlasmaPower({
+/// Executes a confirmed Edge action, requesting the host's saved password if needed.
+Future<bool> sendConfirmedPlasmaPower({
   required Device device,
   required SshSession session,
   required PlasmaPowerAction action,
+  required Future<bool> Function() canContinue,
+  required Future<bool?> Function() biometricsAvailable,
 }) async {
   if (session.client == null ||
       !session.isConnected ||
       session.deviceId != device.id) {
     throw StateError('Connect to the PC first.');
   }
-  final message = await _sendPowerScript(session, _plasmaPowerScript(action));
-  if (message.contains(_powerAccepted)) return;
+  final script = _plasmaPowerScript(action);
+  var message = await _sendPowerScript(session, script);
+  if (message.contains(_powerAccepted)) return true;
+  if (action != PlasmaPowerAction.lock && _needsPowerAuthorization(message)) {
+    if (!await canContinue()) return false;
+    final credential = await SshBiometricSecret.forSession(
+      device,
+      session,
+      purpose: SshBiometricPurpose.administrator,
+      biometricsAvailable: biometricsAvailable,
+    );
+    if (credential == null || !await credential.exists()) {
+      throw StateError(
+        'Set up Administrator password in this PC’s Wirehelm tools first.',
+      );
+    }
+    if (!await canContinue() || !credential.matches(device, session)) {
+      return false;
+    }
+    final password = await credential.read();
+    if (!await canContinue() || !credential.matches(device, session)) {
+      return false;
+    }
+    if (password == null) {
+      throw StateError('Update the saved password in Administrator password.');
+    }
+    try {
+      message = _decodePowerReply(
+        await session
+            .runSudoCommand(script, password: password)
+            .timeout(const Duration(seconds: 12)),
+      );
+    } on SudoAuthenticationException {
+      throw StateError('The PC rejected the saved password or sudo command.');
+    }
+    if (message.contains(_powerAccepted)) return true;
+  }
   throw StateError(
     _needsPowerAuthorization(message)
         ? 'The PC requires authorization. Use Power in Wirehelm.'

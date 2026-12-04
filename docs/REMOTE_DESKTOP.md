@@ -8,6 +8,10 @@ Fullscreen keeps the desktop’s aspect ratio and gives the controls a separate 
 
 On KDE Wayland the portal supplies input coordinates. The encoder scales from the actual PipeWire video dimensions, drops excess frames before scaling and uses fixed JPEG quality with either supported encoder. The higher resolution presets preserve full color detail for text. The capture worker requests square pixels and bounds the input dimensions so GStreamer can renegotiate the frame size during startup. Windows and X11 use the same width and frame-rate choices. [CachyOS setup](CACHYOS_DESKTOP.md)
 
+## Recover a failed connection
+
+If Live desktop stops, Wirehelm shows the last stage it reached and the error. Select **Retry** to reconnect over SSH if needed and start the stream again. **Remote keyboard** and **Terminal** open against the same PC when SSH is still connected. The Raspberry Pi’s **Wake & open desktop** flow also shows recovery options if it stops before Live desktop opens.
+
 ## Missing Windows pointer (2026-11-16)
 
 The user reports the desktop keeps updating and pointer movement/clicks still work while the pointer image disappears, without a clear trigger.

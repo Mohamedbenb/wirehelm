@@ -1,3 +1,5 @@
+import 'local_model_screen.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -315,9 +317,7 @@ class _SftpScreenState extends State<SftpScreen> {
       }
       if (mounted) {
         setState(() {
-          _message = e is StateError
-              ? e.message
-              : 'Cannot browse files: $e';
+          _message = e is StateError ? e.message : 'Cannot browse files: $e';
         });
       }
     } finally {
@@ -578,6 +578,8 @@ class _SftpScreenState extends State<SftpScreen> {
       final Uint8List bytes = await f
           .readBytes(length: image ? 8 * 1048576 : 256 * 1024)
           .timeout(const Duration(seconds: 30));
+      await f.close();
+      f = null;
       if (!mounted) return;
       if (image) {
         await Navigator.of(context).push<void>(
@@ -621,25 +623,36 @@ class _SftpScreenState extends State<SftpScreen> {
         );
         return;
       }
-      await showDialog<void>(
+      final previewText = utf8.decode(bytes, allowMalformed: true);
+      final excerpt = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(entry.filename),
           content: SizedBox(
             width: double.maxFinite,
-            child: image
-                ? InteractiveViewer(
-                    child: Image.memory(
-                      bytes,
-                      errorBuilder: (_, e, stack) =>
-                          const Text('Cannot decode image'),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                previewText,
+                contextMenuBuilder: (context, state) =>
+                    AdaptiveTextSelectionToolbar.buttonItems(
+                      anchors: state.contextMenuAnchors,
+                      buttonItems: [
+                        ...state.contextMenuButtonItems,
+                        if (widget.device.supportsLocalModel &&
+                            !state.textEditingValue.selection.isCollapsed)
+                          ContextMenuButtonItem(
+                            label: 'Ask local model',
+                            onPressed: () {
+                              final selected = state.textEditingValue.selection
+                                  .textInside(previewText);
+                              state.hideToolbar();
+                              Navigator.pop(ctx, selected);
+                            },
+                          ),
+                      ],
                     ),
-                  )
-                : SingleChildScrollView(
-                    child: SelectableText(
-                      utf8.decode(bytes, allowMalformed: true),
-                    ),
-                  ),
+              ),
+            ),
           ),
           actions: [
             if (text && (entry.attr.size ?? 0) > bytes.length)
@@ -658,6 +671,14 @@ class _SftpScreenState extends State<SftpScreen> {
           ],
         ),
       );
+      if (mounted && excerpt != null && excerpt.isNotEmpty) {
+        await LocalModelScreen.open(
+          context,
+          widget.device,
+          widget.session,
+          '$source:\n$excerpt',
+        );
+      }
     } catch (e) {
       if (mounted) setState(() => _message = 'Preview failed: $e');
     } finally {

@@ -1,12 +1,47 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:dartssh2/dartssh2.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_control/customization/local_customization.dart';
+import 'package:remote_control/models/device.dart';
 import 'package:remote_control/screens/clipboard_shelf_screen.dart';
+import 'package:remote_control/services/device_storage.dart';
+import 'package:remote_control/ssh/ssh_session.dart';
+
+const _pc = Device(
+  id: 'shelf-pc',
+  name: 'Saved PC',
+  host: 'pc.test',
+  port: 22,
+  username: 'owner',
+  shellStyle: 'linux',
+  commands: [],
+);
+
+class _Client extends Fake implements SSHClient {
+  @override
+  bool get isClosed => false;
+}
+
+class _ConnectedShelfSession extends Fake implements SshSession {
+  @override
+  final SSHClient client = _Client();
+  @override
+  bool get isConnected => true;
+  @override
+  String get deviceId => _pc.id;
+  @override
+  String get configuredEndpoint => '${_pc.host}:${_pc.port}';
+  @override
+  String get authenticatedUsername => _pc.username;
+  @override
+  String get hostKeyIdentity => 'verified';
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -27,6 +62,12 @@ void main() {
         .setMockMethodCallHandler(LocalCustomization.channel, (call) async {
           final args = Map<dynamic, dynamic>.from(call.arguments as Map? ?? {});
           calls.add({...args, 'method': call.method});
+          if (args['op'] == 'detail') {
+            return jsonEncode({
+              'kind': 'text',
+              'text': 'Complete clipboard text',
+            });
+          }
           if (args['op'] == 'configure') {
             enabled = jsonDecode(args['config'] as String)['enabled'] == true;
             screenshots =
@@ -104,24 +145,79 @@ void main() {
     await t.pumpAndSettle();
     expect(screenshots, false);
   });
+  testWidgets('PC sending requires a selected target before reading a clip', (
+    t,
+  ) async {
+    await t.pumpWidget(const MaterialApp(home: ClipboardShelfScreen()));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Send to PC'));
+    await t.tap(find.text('Send to PC'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('Send to PC clipboard'), findsOneWidget);
+    expect(
+      find.text('No saved computers. Add one in Devices.'),
+      findsOneWidget,
+    );
+    expect(calls.any((c) => c['op'] == 'detail'), false);
+    final c = t.element(find.text('Send to PC clipboard'));
+    Navigator.of(c).pop();
+    await t.pumpAndSettle();
+  });
   testWidgets(
-    'PC sending requires a selected connected target before reading a clip',
+    'a disconnected saved PC is selectable and receives the clip after connecting',
     (t) async {
-      await t.pumpWidget(const MaterialApp(home: ClipboardShelfScreen()));
+      await DeviceStorage().saveDevices([_pc]);
+      final connection = Completer<SshSession>();
+      final active = _ConnectedShelfSession();
+      var attempts = 0;
+      var sends = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: ClipboardShelfScreen(
+            connectPc: (device, {required verifyHostKey}) {
+              expect(device.id, _pc.id);
+              attempts++;
+              return connection.future;
+            },
+            sendClip:
+                (
+                  device,
+                  session,
+                  payload, {
+                  required image,
+                  required mime,
+                }) async {
+                  expect(device.id, _pc.id);
+                  expect(session, same(active));
+                  expect(utf8.decode(payload), 'Complete clipboard text');
+                  expect(image, isFalse);
+                  sends++;
+                },
+          ),
+        ),
+      );
       await t.pumpAndSettle();
       await t.ensureVisible(find.text('Send to PC'));
       await t.tap(find.text('Send to PC'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 500));
-      expect(find.text('Send to PC clipboard'), findsOneWidget);
+      expect(find.text('Tap to connect and send'), findsOneWidget);
       expect(
-        find.text('No saved computers. Add one in Devices.'),
-        findsOneWidget,
+        t.widget<ListTile>(find.widgetWithText(ListTile, _pc.name)).enabled,
+        isTrue,
       );
-      expect(calls.any((c) => c['op'] == 'detail'), false);
-      final c = t.element(find.text('Send to PC clipboard'));
-      Navigator.of(c).pop();
+      await t.tap(find.text(_pc.name));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(attempts, 1);
+      expect(calls.any((c) => c['op'] == 'detail'), isFalse);
+      expect(sends, 0);
+      connection.complete(active);
       await t.pumpAndSettle();
+      expect(calls.where((c) => c['op'] == 'detail').single['id'], 1);
+      expect(sends, 1);
+      expect(find.text('Copied to Saved PC’s clipboard.'), findsOneWidget);
     },
   );
   testWidgets('shelf menu offers explicit Edge panel quick add', (t) async {

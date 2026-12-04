@@ -121,16 +121,17 @@ final class EdgePcControls implements EdgeControlPage {
         clearActions();
         for (Action action : Action.values()) {
             addButton(action.label, () -> confirmPower(action));
-            if (action == Action.LOCK && device != null) addButton("Unlock PC", this::unlockPc);
+            if (action == Action.LOCK && device != null) addButton("Unlock PC", () -> openPowerActivity(null));
         }
     }
 
     @SuppressWarnings("deprecation")
-    private void unlockPc() {
+    private void openPowerActivity(Action action) {
         if (!ready || busy || device == null) return;
         busy = true;
         Bundle args = new Bundle();
         args.putString("device", device);
+        if (action != null) args.putString("action", action.id);
         connection.call("pcUnlockIntent", args, result -> {
             busy = false;
             String error = result.getString("error");
@@ -140,7 +141,7 @@ final class EdgePcControls implements EdgeControlPage {
             }
             PendingIntent intent = result.getParcelable("unlockIntent");
             if (intent == null) {
-                status.setText("PC unlock is unavailable. Refresh to retry.");
+                status.setText("PC power approval is unavailable. Refresh to retry.");
                 return;
             }
             try {
@@ -153,7 +154,7 @@ final class EdgePcControls implements EdgeControlPage {
                 }
                 onUnlockOpened.run();
             } catch (PendingIntent.CanceledException | SecurityException ignored) {
-                status.setText("Could not open PC unlock. Refresh to retry.");
+                status.setText("Could not open PC power approval. Refresh to retry.");
             }
         });
     }
@@ -165,6 +166,12 @@ final class EdgePcControls implements EdgeControlPage {
         status.setText(action.label + " · " + host + "?");
         addButton("Confirm " + action.label, () -> {
             if (confirming != action) return;
+            if (action != Action.LOCK) {
+                confirming = null;
+                showPower();
+                openPowerActivity(action);
+                return;
+            }
             Bundle payload = new Bundle();
             payload.putString("action", action.id);
             request("pcPower", payload, action);

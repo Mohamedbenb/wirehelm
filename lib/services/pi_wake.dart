@@ -72,7 +72,6 @@ Future<bool> wakePcViaPi({
   required void Function(String) onStatus,
   Duration waitLimit = const Duration(seconds: 60),
 }) async {
-  final address = normalizeWakeMac(mac);
   onStatus('Checking the Pi’s current LAN route…');
   final report = await fetchLinuxHealth(
     device: pi,
@@ -80,17 +79,18 @@ Future<bool> wakePcViaPi({
     peer: peer,
   );
   if (cancelled()) return false;
+  if (report.value('pc_ssh') == 'reachable') {
+    onStatus('The PC’s SSH port is already reachable from the Pi.');
+    return true;
+  }
   if (!report.directLan) {
     throw StateError(
       'No direct LAN route to this PC. Check its saved LAN address.',
     );
   }
+  final address = normalizeWakeMac(mac);
   final host = report.value('pc_ip');
   final broadcast = wakeBroadcast(report.value('pc_cidr'), host);
-  if (report.value('pc_ssh') == 'reachable') {
-    onStatus('The PC’s SSH port is already reachable from the Pi.');
-    return true;
-  }
   if (report.value('wol_tool') != 'installed') {
     throw StateError(
       'Install wakeonlan on the Pi first: sudo apt install wakeonlan',

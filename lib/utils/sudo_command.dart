@@ -1,9 +1,9 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/remote_command.dart';
 import '../services/sudo_credentials.dart';
+import '../services/ssh_biometric_secret.dart';
 import '../ssh/ssh_session.dart';
 
 Future<Uint8List?> runCommandWithPrivileges({
@@ -13,6 +13,7 @@ Future<Uint8List?> runCommandWithPrivileges({
   SshSession? session,
   bool allowPrompt = true,
   Duration? timeout,
+  String? deviceName,
 }) async {
   final targetSession =
       session ??
@@ -49,6 +50,43 @@ Future<Uint8List?> runCommandWithPrivileges({
     throw Exception(
       'No active SSH device.',
     );
+  }
+
+  final client = targetSession.client;
+  bool sameConnection() => client != null &&
+      identical(client, targetSession.client) &&
+      targetSession.isConnected && targetSession.deviceId == deviceId;
+
+  if (allowPrompt && sameConnection()) {
+    final credential = await SshBiometricSecret.forAccount(
+      targetSession,
+      deviceId: deviceId,
+      deviceName: deviceName ?? targetSession.authenticatedUsername ?? 'this PC',
+      purpose: SshBiometricPurpose.administrator,
+    );
+    if (!context.mounted) return null;
+    if (!sameConnection()) throw StateError('The PC connection changed.');
+    if (credential != null && await credential.exists()) {
+      if (!context.mounted) return null;
+      String? saved;
+      try {
+        saved = await credential.read();
+      } on PlatformException catch (error) {
+        if (error.code.toLowerCase().contains('cancel')) return null;
+        throw StateError('Biometric password access did not complete.');
+      }
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return null;
+      if (!sameConnection() || !credential.matchesAccount(deviceId, targetSession)) {
+        throw StateError('The PC connection changed.');
+      }
+      if (saved == null) throw StateError('Update the saved password in Administrator password.');
+      try {
+        final operation = targetSession.runSudoCommand(commandText, password: saved);
+        return await (timeout == null ? operation : operation.timeout(timeout));
+      } on SudoAuthenticationException {
+        throw StateError('The PC rejected the saved password or sudo command. Check Administrator password and the PC’s sudo permissions.');
+      }
+    }
   }
 
   var password =
@@ -100,6 +138,7 @@ Future<Uint8List?> runCommandWithPrivileges({
     }
 
     try {
+      if (!sameConnection()) throw StateError('The PC connection changed.');
       final operation = targetSession.runSudoCommand(
         commandText,
         password:

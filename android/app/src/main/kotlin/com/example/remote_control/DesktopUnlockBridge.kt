@@ -2,6 +2,7 @@ package com.example.remote_control
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
@@ -19,12 +20,20 @@ internal class DesktopUnlockBridge(
 
     init {
         channel?.setMethodCallHandler { call, result ->
-            if (call.method == "authenticate") {
-                authenticate(call.argument<String>("device").orEmpty(), result)
-            } else {
-                result.notImplemented()
+            when (call.method) {
+                "authenticate" -> authenticate(call.argument<String>("device").orEmpty(), result)
+                "strongBiometricsAvailable" -> result.success(strongBiometricsAvailable())
+                else -> result.notImplemented()
             }
         }
+    }
+
+    internal fun strongBiometricsAvailable(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val keyguard = activity.getSystemService(KeyguardManager::class.java)
+        val biometrics = activity.getSystemService(BiometricManager::class.java)
+        return keyguard?.isDeviceSecure == true &&
+            biometrics?.canAuthenticate(Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
     @Suppress("DEPRECATION")

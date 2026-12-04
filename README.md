@@ -2,6 +2,10 @@
 
 Wirehelm combines SSH and remote device tools with optional customization for rooted Pixel phones. Earlier builds used the name Node Cockpit.
 
+## Find your way around
+
+Open **Remote devices** from Wirehelm’s home screen. A saved device has **Tools** for remote access and files, **Controls** for power and device settings, and **Commands** for saved commands. On a Raspberry Pi, open **Network & Pi health** and select a PC to see wake and desktop actions above the diagnostics.
+
 ## Features
 
 - SSH terminal, SFTP file transfers, saved commands, and remote desktop tools. For KDE keyboard access, Pi-assisted wake and display controls, see the [CachyOS desktop guide](docs/CACHYOS_DESKTOP.md).

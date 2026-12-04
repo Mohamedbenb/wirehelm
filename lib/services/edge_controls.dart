@@ -10,6 +10,7 @@ import '../devices/device_connection_service.dart';
 import '../models/device.dart';
 import '../ssh/ssh_session.dart';
 import '../ssh/ssh_session_manager.dart';
+import 'ssh_biometric_secret.dart';
 import 'device_storage.dart';
 import 'known_host_storage.dart';
 import 'linux_desktop.dart';
@@ -96,6 +97,7 @@ class _EdgeControlWorker {
         await channel.invokeMethod<bool>('canRun', request) ?? false;
     final keyboardPage =
         call.method == 'keyboardRead' || call.method == 'keyboardSend';
+    final administrator = call.method == 'verifyAdministrator';
     final pc = switch (call.method) {
       'pcRead' || 'pcPower' || 'pcUnlock' || 'textRead' || 'textApply' => true,
       _ => false,
@@ -110,14 +112,16 @@ class _EdgeControlWorker {
           (device) =>
               device.id == host &&
               (keyboardPage ||
-                  (pc ? isEdgePcHost(device) : isEdgeBulbHost(device))),
+                  (pc || administrator
+                      ? isEdgePcHost(device)
+                      : isEdgeBulbHost(device))),
         )
         .firstOrNull;
     if (device == null) {
       return {
         'error': keyboardPage
             ? 'Choose a keyboard host in Wirehelm’s Panel actions.'
-            : pc
+            : pc || administrator
             ? 'Choose a CachyOS PC in Wirehelm’s Panel actions.'
             : 'Choose a bulb host in Wirehelm’s Panel actions.',
       };
@@ -164,6 +168,58 @@ class _EdgeControlWorker {
       return {'error': 'The Controls page is unavailable.'};
     }
 
+    if (administrator) {
+      final keyboard = WaylandKeyboard();
+      Future<bool?> canAuthenticate() =>
+          channel.invokeMethod<bool>('canAuthenticateAdministrator', request);
+      try {
+        final credential = await SshBiometricSecret.forSession(
+          device,
+          session,
+          purpose: SshBiometricPurpose.administrator,
+          biometricsAvailable: canAuthenticate,
+        );
+        if (credential == null) {
+          return {'error': 'Biometric approval is unavailable.'};
+        }
+        if (!await credential.exists()) {
+          return {
+            'error': 'Set up Administrator password in this PC’s Wirehelm tools first.',
+          };
+        }
+        await keyboard.send(device, session, {
+          'verifyAdministratorPrompt': true,
+        }, canSend: canUseSession);
+        if (!await canUseSession() ||
+            await canAuthenticate() != true ||
+            !credential.matches(device, session)) {
+          return {'error': 'Biometric approval is unavailable.'};
+        }
+        final password = await credential.read();
+        if (password == null) {
+          return {
+            'error': 'Set the PC’s biometric password again in Wirehelm.',
+          };
+        }
+        await keyboard.send(
+          device,
+          session,
+          {'administratorPassword': password},
+          canSend: () async =>
+              await canUseSession() && credential.matches(device, session),
+        );
+        return {'ready': true};
+      } on PlatformException {
+        return {'error': 'Biometric approval did not complete.'};
+      } on StateError catch (error) {
+        return {'error': error.message};
+      } catch (_) {
+        return {'error': 'Could not submit the administrator prompt.'};
+      } finally {
+        await keyboard.closeSession();
+      }
+    }
+
     if (keyboardPage) {
       if (call.method == 'keyboardSend') {
         try {
@@ -206,18 +262,33 @@ class _EdgeControlWorker {
           case 'pcRead':
             return target;
           case 'pcPower':
-            await sendConfirmedPlasmaPower(
-              device: device,
-              session: session,
-              action: PlasmaPowerAction.values.byName(args['action'] as String),
-            );
-            return target;
+            try {
+              final accepted = await sendConfirmedPlasmaPower(
+                device: device,
+                session: session,
+                action: PlasmaPowerAction.values.byName(
+                  args['action'] as String,
+                ),
+                canContinue: canUseSession,
+                biometricsAvailable: () =>
+                    channel.invokeMethod<bool>('canAuthenticatePower', request),
+              );
+              return accepted ? target : {'error': 'Power action canceled.'};
+            } on PlatformException {
+              return {'error': 'Biometric password access did not complete.'};
+            }
           case 'pcUnlock':
             try {
               final result = await preparePlasmaDesktop(
                 device: device,
                 session: session,
                 cancelled: () => !identical(session.client, client),
+                allowFirstSignIn: true,
+                canSignIn: canUseSession,
+                biometricsAvailable: () => channel.invokeMethod<bool>(
+                  'canAuthenticateFirstSignIn',
+                  request,
+                ),
                 authenticate: (name) async =>
                     await canUseSession() &&
                     (await channel.invokeMethod<bool>('authenticateUnlock', {

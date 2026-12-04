@@ -5,7 +5,10 @@ import '../models/device.dart';
 import '../services/linux_health.dart';
 import '../services/pi_wake.dart';
 import '../services/plasma_desktop_resume.dart';
+import '../services/plasma_first_sign_in.dart';
+import '../services/wayland_access.dart';
 import '../ssh/ssh_session.dart';
+import '../widgets/desktop_recovery.dart';
 import 'remote_desktop_screen.dart';
 
 class LinuxHealthScreen extends StatefulWidget {
@@ -35,6 +38,11 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
   bool _loading = false;
   bool _waking = false, _cancelWake = false, _readyToConnect = false;
   String? _savedMac, _wakeStatus;
+  ({String stage, String details, SshSession? session})? _desktopFailure;
+  bool _checkingAccess = false;
+  String? _accessStatus;
+  PlasmaGreeterSetup? _greeterSetup;
+  ({bool saved, bool remember})? _desktopAccess;
 
   List<Device> get _pcs => widget.peerDevices
       .where(
@@ -181,43 +189,69 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
 
   Future<void> _wake({bool openDesktop = false}) async {
     final peer = _peer;
-    if (peer == null || _waking) return;
-    final alreadyReachable = _pcReachable;
-    final canWake = _canWake;
+    if (peer == null || _waking || _checkingAccess) return;
     setState(() {
       _waking = true;
       _cancelWake = false;
       _readyToConnect = false;
+      _desktopFailure = null;
     });
-    bool cancelled() => !mounted || _cancelWake;
+    bool cancelled() =>
+        !mounted || _cancelWake || ModalRoute.of(context)?.isCurrent != true;
     void status(String text) {
       if (!cancelled()) setState(() => _wakeStatus = text);
     }
 
-    try {
-      final ready =
-          openDesktop && !canWake && alreadyReachable ||
-          await wakePcViaPi(
-            pi: widget.device,
-            peer: peer,
-            session: widget.session,
-            mac: _wakeMac,
-            cancelled: cancelled,
-            onStatus: status,
+    var stage = 'Reach the PC from the Pi';
+    SshSession? desktopSession;
+    void fail(String details) {
+      if (cancelled()) return;
+      setState(() {
+        if (openDesktop) {
+          _wakeStatus = null;
+          _desktopFailure = (
+            stage: stage,
+            details: details,
+            session: desktopSession,
           );
-      if (cancelled() || !ready) return;
+        } else {
+          _wakeStatus = details;
+        }
+      });
+    }
+
+    try {
+      final ready = await wakePcViaPi(
+        pi: widget.device,
+        peer: peer,
+        session: widget.session,
+        mac: _wakeMac,
+        cancelled: cancelled,
+        onStatus: status,
+      );
+      if (cancelled()) return;
+      if (!ready) {
+        if (openDesktop) {
+          fail(_wakeStatus ?? 'The PC did not respond over SSH.');
+        }
+        return;
+      }
       setState(() => _readyToConnect = true);
 
       final connect = widget.onConnectPeer;
       if (!openDesktop || connect == null) return;
+      stage = 'Connect over SSH';
       status('Connecting to ${peer.name}…');
-      final desktopSession = await connect(peer);
+      final connectedSession = await connect(peer);
+      desktopSession = connectedSession;
       if (cancelled()) return;
+      stage = 'Sign in or unlock Plasma';
       final prepared = await preparePlasmaDesktop(
         device: peer,
-        session: desktopSession,
+        session: connectedSession,
         cancelled: cancelled,
         onStatus: status,
+        allowFirstSignIn: true,
       );
       if (!mounted || _cancelWake) return;
       if (prepared == PlasmaDesktopPreparation.cancelled) {
@@ -234,91 +268,225 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
         MaterialPageRoute(
           builder: (_) => RemoteDesktopScreen(
             device: peer,
-            session: desktopSession,
+            session: connectedSession,
             startOnOpen: true,
+            onReconnect: () async {
+              await connect(peer);
+            },
           ),
         ),
       );
       if (!cancelled()) setState(() => _wakeStatus = null);
     } catch (error) {
-      if (mounted && !_cancelWake) setState(() => _wakeStatus = '$error');
+      fail(error is StateError ? error.message.toString() : '$error');
     } finally {
       if (mounted) setState(() => _waking = false);
     }
   }
 
-  Widget _wakeControls() => Padding(
-    padding: const EdgeInsets.all(16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          _wakeMac.isEmpty
-              ? 'Save the PC’s Ethernet MAC to enable Wake-on-LAN.'
-              : 'Ethernet MAC: $_wakeMac',
+  Future<void> _checkRemoteAccess() async {
+    final peer = _peer;
+    final connect = widget.onConnectPeer;
+    if (peer == null ||
+        connect == null ||
+        _loading ||
+        _waking ||
+        _checkingAccess) {
+      return;
+    }
+    setState(() {
+      _checkingAccess = true;
+      _accessStatus = null;
+      _greeterSetup = null;
+      _desktopAccess = null;
+      _readyToConnect = false;
+    });
+    try {
+      await _refresh();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (_error != null || !_pcReachable) {
+        setState(
+          () => _accessStatus = _error == null
+              ? 'The Pi could not reach the PC’s SSH port.'
+              : 'The Pi’s SSH reachability check did not complete.',
+        );
+        return;
+      }
+      final session = await connect(peer);
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final client = session.client;
+      bool verified() =>
+          session.isConnected &&
+          session.deviceId == peer.id &&
+          session.authenticatedUsername == peer.username &&
+          session.hostKeyIdentity != null &&
+          client != null &&
+          identical(client, session.client);
+      if (!verified()) {
+        throw StateError('SSH host verification did not complete.');
+      }
+      final greeter = await checkPlasmaGreeterSetup(session);
+      if (!mounted) return;
+      if (!verified()) {
+        throw StateError('SSH connection changed during the checks.');
+      }
+      setState(() => _greeterSetup = greeter);
+      final access = await WaylandAccess.read(
+        peer,
+        session,
+        WaylandAccessMode.desktop,
+      );
+      if (!mounted) return;
+      if (!verified()) {
+        throw StateError('SSH connection changed during the checks.');
+      }
+      setState(
+        () => _desktopAccess = (
+          saved: access.token != null,
+          remember: access.remember,
         ),
-        Text(
-          _broadcast == null
-              ? 'A direct LAN subnet is required for Wake-on-LAN.'
-              : 'Automatic broadcast: $_broadcast',
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _accessStatus =
+              'The PC checks did not complete over verified SSH.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingAccess = false);
+    }
+  }
+
+  Widget _wakeControls() {
+    final hasDesktop =
+        _peer?.commandProfile == 'cachyos' && widget.onConnectPeer != null;
+    final busy = _waking || _loading || _checkingAccess;
+    final wake = busy || !_canWake ? null : () => _wake();
+    final connect = _pcReachable && widget.onOpenPeer != null;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            OutlinedButton.icon(
-              onPressed: _waking ? null : _configureWake,
-              icon: const Icon(Icons.settings_ethernet),
-              label: const Text('Wake setup'),
-            ),
-            FilledButton.icon(
-              onPressed: _waking || _loading || !_canWake
-                  ? null
-                  : () => _wake(),
-              icon: const Icon(Icons.power_settings_new),
-              label: const Text('Wake PC'),
-            ),
-            if (_peer?.commandProfile == 'cachyos' &&
-                widget.onConnectPeer != null)
-              FilledButton.tonalIcon(
-                onPressed: _waking || _loading || (!_canWake && !_pcReachable)
+            if (_desktopFailure case final failure?)
+              DesktopRecovery(
+                device: _peer!,
+                session: failure.session,
+                stage: failure.stage,
+                details: failure.details,
+                onRetry: () => _wake(openDesktop: true),
+              )
+            else if (hasDesktop)
+              FilledButton.icon(
+                onPressed: busy || (!_canWake && !_pcReachable)
                     ? null
                     : () => _wake(openDesktop: true),
                 icon: const Icon(Icons.desktop_windows_outlined),
                 label: Text(
                   _pcReachable ? 'Open desktop' : 'Wake & open desktop',
+                  textAlign: TextAlign.center,
                 ),
               ),
-            if (_waking)
-              TextButton(
-                onPressed: () => setState(() {
-                  _cancelWake = true;
-                  _wakeStatus = 'Stopped waiting. Any wake packet already sent cannot be recalled.';
-                }),
-                child: const Text('Stop waiting'),
-              ),
-            if (_pcReachable && widget.onOpenPeer != null)
+            if (hasDesktop) ...[
+              const SizedBox(height: 8),
               FilledButton.tonalIcon(
-                onPressed: _waking ? null : () => widget.onOpenPeer!(_peer!),
+                onPressed: wake,
+                icon: const Icon(Icons.power_settings_new),
+                label: const Text('Wake PC'),
+              ),
+            ] else
+              FilledButton.icon(
+                onPressed: wake,
+                icon: const Icon(Icons.power_settings_new),
+                label: const Text('Wake PC'),
+              ),
+            if (connect) ...[
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => widget.onOpenPeer!(_peer!),
                 icon: const Icon(Icons.link),
                 label: const Text('Connect to PC'),
               ),
+            ],
+            if (_waking) ...[
+              const SizedBox(height: 8),
+              TextButton(
+                onPressed: _cancelWake
+                    ? null
+                    : () => setState(() {
+                        _cancelWake = true;
+                        _wakeStatus = 'Stopped waiting. The PC may still wake if the packet was already sent.';
+                      }),
+                child: const Text('Stop waiting'),
+              ),
+            ],
+            if (_waking)
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: LinearProgressIndicator(),
+              ),
+            if (_wakeStatus != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Semantics(liveRegion: true, child: Text(_wakeStatus!)),
+              ),
+            const SizedBox(height: 8),
+            const Divider(),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              enabled: !_waking && !_checkingAccess,
+              leading: const Icon(Icons.settings_ethernet),
+              title: const Text('Wake setup'),
+              subtitle: Text(
+                _wakeMac.isEmpty
+                    ? 'Save the PC’s Ethernet MAC'
+                    : 'Ethernet MAC: $_wakeMac',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _waking || _checkingAccess ? null : _configureWake,
+            ),
+            if (hasDesktop)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                enabled: !busy,
+                leading: const Icon(Icons.fact_check_outlined),
+                title: const Text('Check remote access'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: busy ? null : _checkRemoteAccess,
+              ),
+            if (_checkingAccess) const LinearProgressIndicator(),
+            if (_accessStatus case final message?)
+              Semantics(liveRegion: true, child: Text(message)),
+            if (_greeterSetup case final setup?)
+              _resultRow(context, 'First sign-in helper', switch (setup) {
+                PlasmaGreeterSetup.available =>
+                  'Installed · SSH permission found',
+                PlasmaGreeterSetup.missing => 'Missing',
+                PlasmaGreeterSetup.permissionUnconfirmed =>
+                  'SSH permission unconfirmed',
+              }, good: setup == PlasmaGreeterSetup.available),
+            if (_desktopAccess case final access?)
+              _resultRow(
+                context,
+                'Live desktop approval',
+                access.saved
+                    ? 'Saved on this phone'
+                    : access.remember
+                    ? 'Waiting for KDE approval'
+                    : 'Not configured',
+                good: access.saved,
+                detail: access.saved
+                    ? 'KDE validates the approval when you start Live desktop.'
+                    : null,
+              ),
           ],
         ),
-        if (_waking)
-          const Padding(
-            padding: EdgeInsets.only(top: 12),
-            child: LinearProgressIndicator(),
-          ),
-        if (_wakeStatus != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 10),
-            child: Text(_wakeStatus!),
-          ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget _sectionTitle(BuildContext context, String title, IconData icon) =>
       Padding(
@@ -328,7 +496,13 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
             Icon(icon, color: Theme.of(context).colorScheme.primary),
             const SizedBox(width: 10),
             Expanded(
-              child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
             ),
           ],
         ),
@@ -341,26 +515,44 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
     bool? good,
     String? detail,
   }) {
-    final color = good == null
-        ? Theme.of(context).colorScheme.onSurfaceVariant
-        : good
-        ? Colors.green.shade700
-        : Theme.of(context).colorScheme.error;
-    return ListTile(
-      dense: true,
-      title: Text(title),
-      subtitle: detail == null ? null : Text(detail),
-      trailing: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 190),
-        child: Text(
-          value,
-          textAlign: TextAlign.end,
-          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-            color: color,
-            fontWeight: good == null ? null : FontWeight.w600,
-          ),
-        ),
-      ),
+    final theme = Theme.of(context);
+    final valueStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: switch (good) {
+        true => theme.colorScheme.primary,
+        false => theme.colorScheme.error,
+        null => theme.colorScheme.onSurfaceVariant,
+      },
+      fontWeight: good == null ? null : FontWeight.w600,
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stack =
+            constraints.maxWidth < MediaQuery.textScalerOf(context).scale(420);
+        return ListTile(
+          title: Text(title),
+          subtitle: stack
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(value, style: valueStyle),
+                    if (detail != null) Text(detail),
+                  ],
+                )
+              : detail == null
+              ? null
+              : Text(detail),
+          trailing: stack
+              ? null
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 190),
+                  child: Text(
+                    value,
+                    textAlign: TextAlign.end,
+                    style: valueStyle,
+                  ),
+                ),
+        );
+      },
     );
   }
 
@@ -377,24 +569,25 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
   Widget build(BuildContext context) {
     final report = _report;
     final pcs = _pcs;
+    final isDesktop = widget.device.commandProfile == 'cachyos';
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.device.commandProfile == 'cachyos'
-              ? 'Network & system health'
-              : 'Network & Pi health',
+          isDesktop ? 'Network & system health' : 'Network & Pi health',
         ),
         actions: [
           IconButton(
             tooltip: 'Refresh checks',
-            onPressed: _loading || _waking ? null : _refresh,
+            onPressed: _loading || _waking || _checkingAccess ? null : _refresh,
             icon: const Icon(Icons.refresh),
           ),
         ],
       ),
       body: SafeArea(
         child: RefreshIndicator(
-          onRefresh: _refresh,
+          onRefresh: () async {
+            if (!_checkingAccess) await _refresh();
+          },
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
@@ -402,29 +595,26 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: Text(
-                  'Phone → Pi · ${widget.session.connectionRoute ?? 'SSH'}',
+                  'Phone → ${widget.device.name} · ${widget.session.connectionRoute ?? 'SSH'}',
                 ),
                 subtitle: Text(
                   'Connected address: ${widget.session.connectedHost ?? widget.device.host}\nSaved LAN: ${widget.device.localHost.isEmpty ? 'Not configured' : widget.device.localHost}',
                 ),
-              ),
-              Text(
-                'Checks run from the Pi over SSH. A failed ping can mean ICMP is blocked; the SSH-port test is the stronger PC reachability check.',
-                style: Theme.of(context).textTheme.bodyMedium,
               ),
               if (pcs.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 DropdownButtonFormField<Device>(
                   initialValue: _peer,
                   decoration: const InputDecoration(
-                    labelText: 'PC to check',
+                    labelText: 'Target PC',
                     border: OutlineInputBorder(),
                   ),
+                  isExpanded: true,
                   items: [
                     for (final device in pcs)
                       DropdownMenuItem(value: device, child: Text(device.name)),
                   ],
-                  onChanged: _loading || _waking
+                  onChanged: _loading || _waking || _checkingAccess
                       ? null
                       : (peer) {
                           setState(() {
@@ -432,21 +622,21 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
                             _report = null;
                             _savedMac = null;
                             _wakeStatus = null;
+                            _desktopFailure = null;
                             _readyToConnect = false;
+                            _accessStatus = null;
+                            _greeterSetup = null;
+                            _desktopAccess = null;
                           });
                           _loadWakeMac();
                           _refresh();
                         },
                 ),
-                if (_peer != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6, left: 4),
-                    child: Text(
-                      'Testing ${_peer!.localHost.trim().isNotEmpty ? _peer!.localHost : _peer!.host}:${_peer!.port}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-              ] else ...[
+                if (_peer != null) ...[
+                  _sectionTitle(context, 'PC actions', Icons.desktop_windows),
+                  _wakeControls(),
+                ],
+              ] else if (!isDesktop) ...[
                 const SizedBox(height: 14),
                 const Card(
                   child: Padding(
@@ -461,7 +651,7 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),
                 const SizedBox(height: 8),
-                const Text('Checking the Pi and network…'),
+                const Text('Checking the device and network…'),
               ],
               if (_error != null)
                 Card(
@@ -493,6 +683,11 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
                 ),
               if (report != null) ...[
                 _sectionTitle(context, 'Network path', Icons.router_outlined),
+                Text(
+                  'Checks run from the connected device. The SSH port can respond even when ping is blocked.',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 8),
                 Card(
                   clipBehavior: Clip.antiAlias,
                   child: Column(
@@ -611,15 +806,18 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
                           detail: report.value('pc_broadcast') == 'unavailable'
                               ? 'No LAN broadcast address found on the route to this PC.'
                               : _wakeMac.isEmpty
-                              ? 'Save the PC Ethernet MAC in Wake setup below.'
+                              ? 'Save the PC Ethernet MAC using Wake setup.'
                               : 'Adapter ${report.value('pc_route').split(' · ').first} · MAC $_wakeMac',
                         ),
-                        _wakeControls(),
                       ],
                     ),
                   ),
                 ],
-                _sectionTitle(context, 'Pi health', Icons.memory_outlined),
+                _sectionTitle(
+                  context,
+                  isDesktop ? 'System health' : 'Pi health',
+                  Icons.memory_outlined,
+                ),
                 Card(
                   clipBehavior: Clip.antiAlias,
                   child: Column(

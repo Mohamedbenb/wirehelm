@@ -27,7 +27,7 @@ class EdgeDesktopUnlockActivity : Activity() {
             return
         }
 
-        title = "Unlock PC"
+        title = if (intent.getStringExtra("action") == null) "Unlock PC" else "PC power"
         status = TextView(this).apply { text = "Checking the PC’s Plasma session…" }
         val cancel = Button(this).apply {
             text = getString(android.R.string.cancel)
@@ -53,11 +53,17 @@ class EdgeDesktopUnlockActivity : Activity() {
             showResult("PC unlock is unavailable.")
             return
         }
-        provider.unlock(this, device) { result ->
+        val action = intent.getStringExtra("action")
+        provider.unlock(this, device, action) { result ->
             if (isFinishing || disposed) return@unlock
+            if (action != null) {
+                showResult(result.getString("error") ?: "PC accepted the power action.")
+                return@unlock
+            }
             val message = result.getString("error") ?: when (result.getString("unlock")) {
                 "ready" -> "PC is unlocked. Display is awake."
                 "displayUnconfirmed" -> "PC is unlocked. Display wake could not be confirmed."
+                "signedIn" -> "Signed in to your Plasma desktop."
                 "cancelled" -> "PC unlock canceled."
                 else -> "PC unlock could not be confirmed."
             }
@@ -68,6 +74,13 @@ class EdgeDesktopUnlockActivity : Activity() {
     internal fun authenticate(device: String, result: MethodChannel.Result) {
         status.text = "Confirm on your phone to unlock the PC."
         authentication.authenticate(device, result)
+    }
+
+    internal fun canAuthenticatePassword(signIn: Boolean): Boolean {
+        if (!hasWindowFocus() || !authentication.strongBiometricsAvailable()) return false
+        status.text = if (signIn) "Confirm on your phone to sign in to the PC."
+            else "Confirm on your phone to approve this power action."
+        return true
     }
 
     private fun showResult(message: String) {

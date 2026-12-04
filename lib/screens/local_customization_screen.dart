@@ -915,12 +915,6 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
         actions: [
           _setupMenu(),
           IconButton(
-            tooltip: 'Remote devices',
-            onPressed: () => Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => const DevicesScreen())),
-            icon: const Icon(Icons.devices_other_outlined),
-          ),
-          IconButton(
             tooltip: 'Settings',
             onPressed: () => Navigator.of(
               context,
@@ -974,6 +968,14 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
                   ),
                 ),
               ),
+            _featureLink(
+              title: 'Remote devices',
+              subtitle: 'Connect to or manage your saved devices',
+              icon: Icons.devices_other_outlined,
+              onTap: () => Navigator.of(
+                context,
+              ).push(MaterialPageRoute(builder: (_) => const DevicesScreen())),
+            ),
             Card.filled(
               margin: const EdgeInsets.only(bottom: 20),
               child: Padding(
@@ -1004,7 +1006,7 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
                                 style: Theme.of(context).textTheme.titleMedium,
                               ),
                               Text(
-                                '${((_data['savedSetups'] as List?) ?? []).length} saved · ready when you need them',
+                                '${((_data['savedSetups'] as List?) ?? []).length} saved',
                                 style: Theme.of(context).textTheme.bodySmall
                                     ?.copyWith(color: colors.onSurfaceVariant),
                               ),
@@ -1015,7 +1017,7 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
                     ),
                     const SizedBox(height: 16),
                     const Text(
-                      'Keep a look you love. Update one feature or restore your entire setup.',
+                      'Save, restore, or reuse your customization settings.',
                     ),
                     const SizedBox(height: 16),
                     Wrap(

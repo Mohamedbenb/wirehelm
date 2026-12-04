@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/app_settings.dart';
 import '../transport/tsnet_client.dart';
+import '../widgets/tool_section.dart';
 import 'app_updates_settings_screen.dart';
 import 'identities_screen.dart';
 import 'tailscale_screen.dart';
@@ -21,148 +22,137 @@ class SettingsScreen extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: ListTile(
-                    leading: const Icon(Icons.system_update),
-                    title: const Text('App updates'),
-                    subtitle: const Text(
-                      'Install updates or test download speed',
-                    ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const AppUpdatesSettingsScreen(),
-                      ),
-                    ),
-                  ),
-                ),
-                _SettingsHeading('Connections'),
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: Column(
-                    children: [
+                ToolSection(
+                  title: 'Connections',
+                  children: [
+                    if (TsnetClient.supported)
                       ListTile(
-                        leading: const Icon(Icons.key_outlined),
-                        title: const Text('SSH identities'),
-                        subtitle: const Text('Manage keys for your devices'),
+                        leading: const Icon(Icons.cloud_outlined),
+                        title: const Text('Tailscale'),
+                        subtitle: const Text(
+                          'Remote connections and Remote ADB',
+                        ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => const IdentitiesScreen(),
+                            builder: (_) => const TailscaleScreen(),
                           ),
                         ),
                       ),
-                      if (TsnetClient.supported) ...[
-                        const Divider(height: 1, indent: 56, endIndent: 16),
-                        ListTile(
-                          leading: const Icon(Icons.cloud_outlined),
-                          title: const Text('Tailscale'),
-                          subtitle: const Text('Remote connection and sign-in'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const TailscaleScreen(),
+                    ListTile(
+                      leading: const Icon(Icons.key_outlined),
+                      title: const Text('SSH identities'),
+                      subtitle: const Text('Manage keys for your devices'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const IdentitiesScreen(),
+                        ),
+                      ),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Show connection details'),
+                      subtitle: const Text(
+                        'Username, host and port on device cards',
+                      ),
+                      value: appSettings.showConnectionEndpoint,
+                      onChanged: appSettings.setShowConnectionEndpoint,
+                    ),
+                  ],
+                ),
+                ToolSection(
+                  title: 'Appearance',
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          DropdownButtonFormField<ThemeMode>(
+                            initialValue: appSettings.themeMode,
+                            decoration: const InputDecoration(
+                              labelText: 'Theme',
                             ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: ThemeMode.system,
+                                child: Text('System'),
+                              ),
+                              DropdownMenuItem(
+                                value: ThemeMode.light,
+                                child: Text('Light'),
+                              ),
+                              DropdownMenuItem(
+                                value: ThemeMode.dark,
+                                child: Text('Dark'),
+                              ),
+                            ],
+                            onChanged: (value) {
+                              if (value != null) {
+                                appSettings.setThemeMode(value);
+                              }
+                            },
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                _SettingsHeading('Appearance'),
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        DropdownButtonFormField<ThemeMode>(
-                          initialValue: appSettings.themeMode,
-                          decoration: const InputDecoration(labelText: 'Theme'),
-                          items: const [
-                            DropdownMenuItem(
-                              value: ThemeMode.system,
-                              child: Text('System'),
-                            ),
-                            DropdownMenuItem(
-                              value: ThemeMode.light,
-                              child: Text('Light'),
-                            ),
-                            DropdownMenuItem(
-                              value: ThemeMode.dark,
-                              child: Text('Dark'),
-                            ),
-                          ],
-                          onChanged: (value) {
-                            if (value != null) appSettings.setThemeMode(value);
-                          },
-                        ),
-                        const SizedBox(height: 20),
-                        Text('Accent color', style: theme.textTheme.titleSmall),
-                        const SizedBox(height: 12),
-                        const Wrap(
-                          spacing: 12,
-                          runSpacing: 12,
-                          children: [
-                            _AccentChoice(
-                              name: 'blue',
-                              color: Color(0xFF1565C0),
-                            ),
-                            _AccentChoice(
-                              name: 'teal',
-                              color: Color(0xFF00796B),
-                            ),
-                            _AccentChoice(
-                              name: 'green',
-                              color: Color(0xFF2E7D32),
-                            ),
-                            _AccentChoice(
-                              name: 'orange',
-                              color: Color(0xFFEF6C00),
-                            ),
-                            _AccentChoice(
-                              name: 'red',
-                              color: Color(0xFFC62828),
-                            ),
-                          ],
-                        ),
-                      ],
+                          const SizedBox(height: 20),
+                          Text(
+                            'Accent color',
+                            style: theme.textTheme.titleSmall,
+                          ),
+                          const SizedBox(height: 12),
+                          const Wrap(
+                            spacing: 12,
+                            runSpacing: 12,
+                            children: [
+                              _AccentChoice(
+                                name: 'blue',
+                                color: Color(0xFF1565C0),
+                              ),
+                              _AccentChoice(
+                                name: 'teal',
+                                color: Color(0xFF00796B),
+                              ),
+                              _AccentChoice(
+                                name: 'green',
+                                color: Color(0xFF2E7D32),
+                              ),
+                              _AccentChoice(
+                                name: 'orange',
+                                color: Color(0xFFEF6C00),
+                              ),
+                              _AccentChoice(
+                                name: 'red',
+                                color: Color(0xFFC62828),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                 ),
-                _SettingsHeading('Device list'),
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: SwitchListTile(
-                    title: const Text('Show connection details'),
-                    subtitle: const Text(
-                      'Username, host and port on device cards',
+                ToolSection(
+                  title: 'App maintenance',
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.system_update),
+                      title: const Text('App updates'),
+                      subtitle: const Text(
+                        'Install updates or test download speed',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const AppUpdatesSettingsScreen(),
+                        ),
+                      ),
                     ),
-                    value: appSettings.showConnectionEndpoint,
-                    onChanged: appSettings.setShowConnectionEndpoint,
-                  ),
+                  ],
                 ),
               ],
             ),
           ),
         );
       },
-    );
-  }
-}
-
-class _SettingsHeading extends StatelessWidget {
-  final String label;
-
-  const _SettingsHeading(this.label);
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 24, 12, 8),
-      child: Text(label, style: Theme.of(context).textTheme.titleSmall),
     );
   }
 }

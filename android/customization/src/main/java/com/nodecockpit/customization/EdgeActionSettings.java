@@ -7,8 +7,8 @@ final class EdgeActionSettings {
     static final List<String> IDS=Arrays.asList("edit","windows","capture","clipboard","settings");
     final List<String> order;final Set<String> hidden;final boolean labels;final int iconSize,columns;
     static final List<String> DEFAULT_CONTROLS=Arrays.asList("bulb","power","text");
-    static final List<String> CONTROL_IDS=Arrays.asList("bulb","power","text","keyboard");
-    final String bulbDevice, pcDevice, keyboardDevice;
+    static final List<String> CONTROL_IDS=Arrays.asList("bulb","power","text","keyboard","administrator");
+    final String bulbDevice, pcDevice, keyboardDevice, administratorDevice;
     final List<String> controls;
     EdgeActionSettings(String raw)throws JSONException {
         JSONObject j=new JSONObject(raw);for(String key:new String[]{"order","hidden"})if(j.has(key)&&!(j.get(key) instanceof JSONArray))throw new IllegalArgumentException("Invalid action list");JSONArray a=j.optJSONArray("order");List<String> o=new ArrayList<>();
@@ -22,6 +22,7 @@ final class EdgeActionSettings {
         bulbDevice=deviceId(j,"bulbDevice");
         pcDevice=deviceId(j,"pcDevice");
         keyboardDevice=deviceId(j,"keyboardDevice");
+        administratorDevice=deviceId(j,"administratorDevice");
         controls=controlIds(j);
         order=Collections.unmodifiableList(o);hidden=Collections.unmodifiableSet(h);
     }
@@ -31,6 +32,7 @@ final class EdgeActionSettings {
             case "bulb" -> bulbDevice;
             case "power", "text" -> pcDevice;
             case "keyboard" -> keyboardDevice;
+            case "administrator" -> administratorDevice;
             default -> "";
         };
     }
@@ -40,6 +42,7 @@ final class EdgeActionSettings {
             case "bulb" -> "bulbDevice";
             case "power", "text" -> "pcDevice";
             case "keyboard" -> "keyboardDevice";
+            case "administrator" -> "administratorDevice";
             default -> throw new IllegalArgumentException("Unknown panel control");
         };
         EdgeActionSettings settings=new EdgeActionSettings(raw);

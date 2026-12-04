@@ -80,7 +80,22 @@ class EdgeControlsProvider : ContentProvider() {
             val device = LocalCustomization.edgeControlDevice(app, "power")
             if (device.isEmpty()) return controlError("Choose a CachyOS PC in Wirehelm’s Panel actions.")
             if (device != extras?.getString("device")) return controlError("The selected PC changed. Refresh to continue.")
-            return Bundle().apply { putParcelable("unlockIntent", unlockIntent(device)) }
+            val action = extras?.getString("action")
+            require(action == null || action in setOf("sleep", "lockAndSleep", "restart", "shutDown"))
+            return Bundle().apply { putParcelable("unlockIntent", unlockIntent(device, action)) }
+        }
+        if (method == "administratorPromptIntent") {
+            if (!isUnlocked()) return controlError("Unlock the phone to use this control.")
+            val device = LocalCustomization.edgeControlDevice(app, "administrator")
+            if (device.isEmpty() || device != extras?.getString("device")) {
+                return controlError("Choose a CachyOS PC in Wirehelm’s Panel actions.")
+            }
+            val intent = Intent(app, EdgeAdministratorActivity::class.java)
+                .setData(Uri.parse("wirehelm-edge://administrator/${UUID.randomUUID()}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("device", device)
+                .putExtra("expiresAt", SystemClock.elapsedRealtime() + 10_000)
+            return Bundle().apply { putParcelable("administratorIntent", foregroundIntent(intent)) }
         }
         if (method == "close" || method == "closeKeyboard") {
             if (method == "closeKeyboard") main.post {
@@ -165,12 +180,17 @@ class EdgeControlsProvider : ContentProvider() {
             app.getSystemService(PowerManager::class.java).isInteractive &&
             !app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-    private fun unlockIntent(device: String): PendingIntent {
+    private fun unlockIntent(device: String, action: String?): PendingIntent {
         val intent = Intent(app, EdgeDesktopUnlockActivity::class.java)
             .setData(Uri.parse("wirehelm-edge://unlock/${UUID.randomUUID()}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra("device", device)
+            .putExtra("action", action)
             .putExtra("expiresAt", SystemClock.elapsedRealtime() + 10_000)
+        return foregroundIntent(intent)
+    }
+
+    private fun foregroundIntent(intent: Intent): PendingIntent {
         val options = ActivityOptions.makeBasic()
         if (Build.VERSION.SDK_INT >= 35) {
             options.setPendingIntentCreatorBackgroundActivityStartMode(
@@ -182,14 +202,30 @@ class EdgeControlsProvider : ContentProvider() {
         )
     }
 
-    internal fun unlock(activity: EdgeDesktopUnlockActivity, device: String, reply: (Bundle) -> Unit) {
-        submit(Request(UUID.randomUUID().toString(), "pcUnlock", "power", device, emptyMap(), reply, activity))
+    internal fun unlock(activity: EdgeDesktopUnlockActivity, device: String, action: String?, reply: (Bundle) -> Unit) {
+        val method = if (action == null) "pcUnlock" else "pcPower"
+        val args = if (action == null) emptyMap() else mapOf("action" to action)
+        submit(Request(UUID.randomUUID().toString(), method, "power", device, args, reply, activity))
     }
 
     internal fun cancelUnlock(activity: EdgeDesktopUnlockActivity) {
         if (active?.unlockActivity !== activity) return
+        cancelActive("PC unlock canceled.")
+    }
+
+    internal fun verifyAdministrator(activity: EdgeAdministratorActivity, device: String, reply: (Bundle) -> Unit) {
+        submit(Request(UUID.randomUUID().toString(), "verifyAdministrator", "administrator", device, emptyMap(), reply,
+            administratorActivity = activity))
+    }
+
+    internal fun cancelAdministrator(activity: EdgeAdministratorActivity) {
+        if (active?.administratorActivity !== activity) return
+        cancelActive("Administrator approval canceled.")
+    }
+
+    private fun cancelActive(message: String) {
         val worker = fallback?.takeIf { it.channel === active?.channel }
-        finish(controlError("PC unlock canceled."))
+        finish(controlError(message))
         worker?.destroy()
     }
 
@@ -201,6 +237,7 @@ class EdgeControlsProvider : ContentProvider() {
         val args: Map<String, Any>,
         val deliver: (Bundle) -> Unit,
         val unlockActivity: EdgeDesktopUnlockActivity? = null,
+        val administratorActivity: EdgeAdministratorActivity? = null,
     ) {
         val id = UUID.randomUUID().toString()
         var channel: MethodChannel? = null
@@ -213,7 +250,8 @@ class EdgeControlsProvider : ContentProvider() {
             isUnlocked() &&
             LocalCustomization.edgeControlDevice(app, request.control) == request.device &&
             request.owner !in closedKeyboardOwners &&
-            request.unlockActivity?.isFinishing != true
+            request.unlockActivity?.isFinishing != true &&
+            request.administratorActivity?.isFinishing != true
 
     private fun submit(request: Request) {
         if (active != null) {
@@ -226,7 +264,7 @@ class EdgeControlsProvider : ContentProvider() {
             val worker = fallback?.takeIf { it.channel === request.channel || request.channel == null }
             finish(controlError("The request timed out. Refresh to try again."))
             worker?.destroy()
-        }.also { main.postDelayed(it, if (request.method in setOf("keyboardSend", "pcUnlock")) 145_000 else 40_000) }
+        }.also { main.postDelayed(it, if (request.unlockActivity != null || request.method in setOf("keyboardSend", "verifyAdministrator")) 145_000 else 40_000) }
         val currentApp = appChannel?.takeIf { appReady }
         if (currentApp == null) useFallback(request)
         else dispatch(request, currentApp, shared = true)
@@ -253,6 +291,16 @@ class EdgeControlsProvider : ContentProvider() {
                     onReady()
                 }
                 "canRun" -> reply.success(request != null && request.id == call.arguments && allowed(request))
+                "canAuthenticateAdministrator" -> {
+                    val activity = request?.administratorActivity
+                    reply.success(request != null && activity != null && request.id == call.arguments &&
+                        allowed(request) && activity.canAuthenticate())
+                }
+                "canAuthenticateFirstSignIn", "canAuthenticatePower" -> {
+                    val activity = request?.unlockActivity
+                    reply.success(request != null && activity != null && request.id == call.arguments &&
+                        allowed(request) && activity.canAuthenticatePassword(request.method == "pcUnlock"))
+                }
                 "authenticateUnlock" -> {
                     val activity = request?.unlockActivity
                     if (request == null || activity == null ||
@@ -317,7 +365,7 @@ class EdgeControlsProvider : ContentProvider() {
             if (size != null && size.isFinite() && size > 0) putDouble("size", size)
             putBoolean("sizesMatch", state["sizesMatch"] == true)
             val unlock = state["unlock"] as? String
-            if (unlock in setOf("ready", "displayUnconfirmed", "cancelled")) putString("unlock", unlock)
+            if (unlock in setOf("ready", "displayUnconfirmed", "signedIn", "cancelled")) putString("unlock", unlock)
         }
         val on = state["on"] as? Boolean ?: return controlError("The host did not return a control state.")
         return Bundle().apply {

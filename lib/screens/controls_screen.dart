@@ -24,10 +24,13 @@ import 'remote_keyboard_screen.dart';
 import 'remote_media_screen.dart';
 import 'sftp_screen.dart';
 import 'remote_downloads_screen.dart';
+import 'local_model_screen.dart';
 import 'ota_preparation_screen.dart';
 import 'windows_text_size_screen.dart';
 import 'performance_screen.dart';
 import 'remote_screenshot_screen.dart';
+import 'administrator_prompt_screen.dart';
+import 'private_firefox_tabs_screen.dart';
 import 'remote_desktop_screen.dart';
 import 'linux_health_screen.dart';
 import 'plasma_display_screen.dart';
@@ -39,6 +42,7 @@ import '../utils/sudo_command.dart';
 import '../utils/command_transfer.dart';
 import '../widgets/app_update_banner.dart';
 import '../widgets/edge_panel_control_toggle.dart';
+import '../widgets/tool_section.dart';
 
 enum _DeviceTab { tools, controls, commands }
 
@@ -839,6 +843,7 @@ class _ControlsScreenState extends State<ControlsScreen>
         command: command,
         commandText: commandText,
         session: _session,
+        deviceName: _device.name,
       );
 
       if (!mounted) {
@@ -890,6 +895,7 @@ class _ControlsScreenState extends State<ControlsScreen>
         command: command,
         commandText: verificationText,
         session: _session,
+        deviceName: _device.name,
       );
 
       if (!mounted) {
@@ -1252,16 +1258,11 @@ class _ControlsScreenState extends State<ControlsScreen>
         device: _device,
         session: _session,
         cancelled: cancelled,
+        allowFirstSignIn: true,
       );
       if (mounted && !cancelled()) {
-        final message = switch (outcome) {
-          PlasmaDesktopPreparation.ready => 'PC is unlocked. Display is awake.',
-          PlasmaDesktopPreparation.displayUnconfirmed =>
-            'PC is unlocked. Display wake could not be confirmed.',
-          PlasmaDesktopPreparation.cancelled => 'PC unlock canceled.',
-        };
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(message)));
+            .showSnackBar(SnackBar(content: Text(outcome.message)));
       }
     } catch (error) {
       if (mounted && !cancelled()) {
@@ -1279,9 +1280,13 @@ class _ControlsScreenState extends State<ControlsScreen>
     const remoteTools = {
       'terminal',
       'desktop',
+      'administrator_prompts',
+      'administrator_password',
+      'private_firefox_tabs',
       'keyboard',
       'files',
       'remote_downloads',
+      'local_model',
       'ota_preparation',
       'screenshot',
       'media',
@@ -1333,6 +1338,14 @@ class _ControlsScreenState extends State<ControlsScreen>
               session: _session,
               peerDevices: widget.peerDevices,
             );
+          case 'local_model':
+            if (!_isLinuxDevice) return;
+            screen = LocalModelScreen(
+              device: _device,
+              deviceId: _device.id,
+              deviceName: _device.name,
+              session: _session,
+            );
           case 'remote_downloads':
             screen = RemoteDownloadsScreen(
               device: _device,
@@ -1344,7 +1357,29 @@ class _ControlsScreenState extends State<ControlsScreen>
           case 'screenshot':
             screen = RemoteScreenshotScreen(device: _device, session: _session);
           case 'desktop':
-            screen = RemoteDesktopScreen(device: _device, session: _session);
+            screen = RemoteDesktopScreen(
+              device: _device,
+              session: _session,
+              onReconnect: widget.onConnect,
+            );
+          case 'administrator_password':
+          case 'administrator_prompts':
+            if (tool == 'administrator_prompts' &&
+                _device.commandProfile != 'cachyos') {
+              return;
+            }
+            if (tool == 'administrator_password' && !_isLinuxDevice) return;
+            screen = AdministratorPromptScreen(
+              device: _device,
+              session: _session,
+              managePasswordOnly: tool == 'administrator_password',
+            );
+          case 'private_firefox_tabs':
+            if (_device.commandProfile != 'cachyos') return;
+            screen = PrivateFirefoxTabsScreen(
+              device: _device,
+              session: _session,
+            );
           case 'keyboard':
             screen = RemoteKeyboardScreen(device: _device, session: _session);
           case 'media':
@@ -1557,13 +1592,7 @@ class _ControlsScreenState extends State<ControlsScreen>
     }
   }
 
-  bool get _isLinuxDevice =>
-      _device.shellStyle == 'linux' ||
-      _device.commands.any(
-        (command) =>
-            command.templateId?.startsWith('linux_') == true ||
-            command.id.startsWith('linux_'),
-      );
+  bool get _isLinuxDevice => _device.supportsLocalModel;
 
   Widget _buildConnectionBar(BuildContext context, bool connected) {
     final theme = Theme.of(context);
@@ -1640,34 +1669,12 @@ class _ControlsScreenState extends State<ControlsScreen>
   }
 
   Widget _buildToolGroup(
-    BuildContext context,
     String title,
     List<_DeviceTool> tools,
     bool connected,
-  ) => Padding(
-    padding: const EdgeInsets.only(bottom: 16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(4, 0, 4, 6),
-          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
-        ),
-        Card(
-          margin: EdgeInsets.zero,
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (var index = 0; index < tools.length; index++) ...[
-                if (index > 0)
-                  const Divider(height: 1, indent: 56, endIndent: 16),
-                _buildToolRow(tools[index], connected),
-              ],
-            ],
-          ),
-        ),
-      ],
-    ),
+  ) => ToolSection(
+    title: title,
+    children: [for (final tool in tools) _buildToolRow(tool, connected)],
   );
 
   Widget _buildToolRow(_DeviceTool tool, bool connected) {
@@ -1681,14 +1688,14 @@ class _ControlsScreenState extends State<ControlsScreen>
     );
   }
 
-  Widget _buildDeviceTools(BuildContext context, bool connected) {
+  Widget _buildDeviceTools(bool connected) {
     final cachyos = _device.commandProfile == 'cachyos';
     return ListView(
       key: const PageStorageKey<String>('device-tools'),
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
       children: [
         const AppUpdateBanner(),
-        _buildToolGroup(context, 'Remote access', [
+        _buildToolGroup('Remote access', [
           const _DeviceTool(
             'desktop',
             'Live desktop',
@@ -1700,8 +1707,10 @@ class _ControlsScreenState extends State<ControlsScreen>
             Icons.keyboard_outlined,
           ),
           const _DeviceTool('terminal', 'Terminal', Icons.terminal),
+          if (_isLinuxDevice)
+            const _DeviceTool('local_model', 'Local model', Icons.memory),
         ], connected),
-        _buildToolGroup(context, 'Files & updates', const [
+        _buildToolGroup('Files & updates', const [
           _DeviceTool('files', 'Files · SFTP', Icons.folder_outlined),
           _DeviceTool(
             'remote_downloads',
@@ -1710,11 +1719,31 @@ class _ControlsScreenState extends State<ControlsScreen>
           ),
           _DeviceTool('ota_preparation', 'Prepare rooted OTA', Icons.security),
         ], connected),
-        _buildToolGroup(context, 'Media', const [
+        if (_isLinuxDevice)
+          _buildToolGroup('Security & privacy', [
+            if (cachyos)
+              const _DeviceTool(
+                'administrator_prompts',
+                'Verify administrator prompt',
+                Icons.admin_panel_settings_outlined,
+              ),
+            const _DeviceTool(
+              'administrator_password',
+              'Administrator password',
+              Icons.password_outlined,
+            ),
+            if (cachyos)
+              const _DeviceTool(
+                'private_firefox_tabs',
+                'Private Firefox tabs',
+                Icons.privacy_tip_outlined,
+              ),
+          ], connected),
+        _buildToolGroup('Media', const [
           _DeviceTool('screenshot', 'Screenshot', Icons.screenshot_monitor),
           _DeviceTool('media', 'Camera & microphone', Icons.videocam_outlined),
         ], connected),
-        _buildToolGroup(context, 'Device & network', [
+        _buildToolGroup('Device & network', [
           if (_isLinuxDevice)
             _DeviceTool(
               'network_health',
@@ -1774,7 +1803,15 @@ class _ControlsScreenState extends State<ControlsScreen>
                     child: LayoutBuilder(
                       builder: (context, constraints) {
                         const gap = 8.0;
-                        final width = (constraints.maxWidth - gap * 2) / 3;
+                        final labelWidth = MediaQuery.textScalerOf(context)
+                            .scale(92);
+                        final columns =
+                            ((constraints.maxWidth + gap) / (labelWidth + gap))
+                                .floor()
+                                .clamp(1, 4);
+                        final width =
+                            (constraints.maxWidth - gap * (columns - 1)) /
+                            columns;
                         return Wrap(
                           spacing: gap,
                           runSpacing: gap,
@@ -1828,7 +1865,7 @@ class _ControlsScreenState extends State<ControlsScreen>
             ),
           ],
           if (windows || cachyos)
-            _buildToolGroup(context, 'Display', [
+            _buildToolGroup('Display', [
               if (cachyos)
                 const _DeviceTool(
                   'plasma_display',
@@ -1841,7 +1878,7 @@ class _ControlsScreenState extends State<ControlsScreen>
                 Icons.text_fields,
               ),
             ], connected),
-          _buildToolGroup(context, 'Accessories', [
+          _buildToolGroup('Accessories', [
             const _DeviceTool(
               'bluetooth',
               'Bluetooth devices',
@@ -1880,32 +1917,40 @@ class _ControlsScreenState extends State<ControlsScreen>
     String label,
     IconData icon,
     VoidCallback? pressed,
-  ) => Column(
-    children: [
-      IconButton.filledTonal(
-        tooltip: label,
+  ) => Tooltip(
+    message: label,
+    excludeFromSemantics: true,
+    child: SizedBox(
+      width: double.infinity,
+      child: FilledButton.tonal(
         onPressed: pressed,
-        icon: Icon(icon),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(48, 76),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon),
+            const SizedBox(height: 4),
+            Text(label, textAlign: TextAlign.center),
+          ],
+        ),
       ),
-      Text(label, textAlign: TextAlign.center),
-    ],
+    ),
   );
 
   Widget _buildPowerControl(RemoteCommand command, bool connected) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton.filledTonal(
-          tooltip: command.name,
-          onPressed: !_busy && connected ? () => _handleCommand(command) : null,
-          icon: Icon(commandIcon(command.icon)),
-        ),
-        Text(
+        _buildPowerButton(
           command.name,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: Theme.of(context).textTheme.labelMedium,
+          commandIcon(command.icon),
+          !_busy && connected ? () => _handleCommand(command) : null,
         ),
         SizedBox(
           height: 34,
@@ -2017,7 +2062,7 @@ class _ControlsScreenState extends State<ControlsScreen>
                     child: TabBarView(
                       controller: _tabs,
                       children: [
-                        _buildDeviceTools(context, connected),
+                        _buildDeviceTools(connected),
                         _buildControlPanel(context, connected),
                         _buildCommands(context, connected),
                       ],

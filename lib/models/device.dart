@@ -18,6 +18,14 @@ class Device {
       ? 'cachyos'
       : shellStyle;
 
+  bool get supportsLocalModel =>
+      shellStyle == 'linux' ||
+      commands.any(
+        (c) =>
+            c.templateId?.startsWith('linux_') == true ||
+            c.id.startsWith('linux_'),
+      );
+
   // key | password
   final String authType;
 

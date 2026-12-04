@@ -19,7 +19,8 @@ final class EdgeControlList {
         BULB("bulb", "Smart bulb", EdgePanelIcon.Kind.BULB),
         POWER("power", "PC power", EdgePanelIcon.Kind.POWER),
         TEXT("text", "PC text size", EdgePanelIcon.Kind.TEXT),
-        KEYBOARD("keyboard", "Remote keyboard", EdgePanelIcon.Kind.KEYBOARD);
+        KEYBOARD("keyboard", "Remote keyboard", EdgePanelIcon.Kind.KEYBOARD),
+        ADMINISTRATOR("administrator", "Verify administrator prompt", EdgePanelIcon.Kind.ADMINISTRATOR);
 
         final String id;
         final String label;

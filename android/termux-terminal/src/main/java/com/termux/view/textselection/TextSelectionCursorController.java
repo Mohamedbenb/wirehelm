@@ -34,6 +34,7 @@ public class TextSelectionCursorController implements CursorController {
     public final int ACTION_COPY = 1;
     public final int ACTION_PASTE = 2;
     public final int ACTION_MORE = 3;
+    private static final int ACTION_ASK = 4;
 
     public TextSelectionCursorController(TerminalView terminalView) {
         this.terminalView = terminalView;
@@ -117,6 +118,9 @@ public class TextSelectionCursorController implements CursorController {
                 ClipboardManager clipboard = (ClipboardManager) terminalView.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
                 menu.add(Menu.NONE, ACTION_COPY, Menu.NONE, R.string.copy_text).setShowAsAction(show);
                 menu.add(Menu.NONE, ACTION_PASTE, Menu.NONE, R.string.paste_text).setEnabled(clipboard != null && clipboard.hasPrimaryClip()).setShowAsAction(show);
+                if (terminalView.askLocalModel != null) {
+                    menu.add(Menu.NONE, ACTION_ASK, Menu.NONE, "Ask local model");
+                }
                 menu.add(Menu.NONE, ACTION_MORE, Menu.NONE, R.string.text_selection_more);
                 return true;
             }
@@ -138,6 +142,11 @@ public class TextSelectionCursorController implements CursorController {
                         String selectedText = getSelectedText();
                         terminalView.mTermSession.onCopyTextToClipboard(selectedText);
                         terminalView.stopTextSelectionMode();
+                        break;
+                    case ACTION_ASK:
+                        String excerpt = getSelectedText();
+                        terminalView.stopTextSelectionMode();
+                        if (terminalView.askLocalModel != null) terminalView.askLocalModel.accept(excerpt);
                         break;
                     case ACTION_PASTE:
                         terminalView.stopTextSelectionMode();

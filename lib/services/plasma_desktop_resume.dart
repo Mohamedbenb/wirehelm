@@ -5,10 +5,21 @@ import 'package:flutter/services.dart';
 import '../models/device.dart';
 import '../ssh/ssh_session.dart';
 import 'linux_desktop.dart';
+import 'plasma_first_sign_in.dart';
 
 const _authentication = MethodChannel('remote_control/desktop_unlock');
 
-enum PlasmaDesktopPreparation { ready, displayUnconfirmed, cancelled }
+enum PlasmaDesktopPreparation { ready, displayUnconfirmed, signedIn, cancelled }
+
+extension PlasmaDesktopPreparationMessage on PlasmaDesktopPreparation {
+  String get message => switch (this) {
+    PlasmaDesktopPreparation.ready => 'PC is unlocked. Display is awake.',
+    PlasmaDesktopPreparation.displayUnconfirmed =>
+      'PC is unlocked. Display wake could not be confirmed.',
+    PlasmaDesktopPreparation.signedIn => 'Signed in to your Plasma desktop.',
+    PlasmaDesktopPreparation.cancelled => 'PC unlock canceled.',
+  };
+}
 
 // OpenSSH launches the account's login shell. Use sh on stdin to keep the
 // script compatible with fish and keep both phases on the selected SSH host.
@@ -78,6 +89,9 @@ Future<PlasmaDesktopPreparation> preparePlasmaDesktop({
   required bool Function() cancelled,
   void Function(String)? onStatus,
   Future<bool> Function(String)? authenticate,
+  bool allowFirstSignIn = false,
+  Future<bool?> Function()? biometricsAvailable,
+  Future<bool> Function()? canSignIn,
 }) async {
   final client = session.client;
   bool sameConnection() =>
@@ -92,6 +106,7 @@ Future<PlasmaDesktopPreparation> preparePlasmaDesktop({
   }
 
   Future<String> query([String? expectedSession]) async {
+    if (!sameConnection()) throw StateError('The PC connection changed.');
     final output = await session.run(
       expectedSession == null ? 'sh -s' : 'sh -s -- $expectedSession',
       input: utf8.encode(_plasmaSessionScript),
@@ -109,6 +124,28 @@ Future<PlasmaDesktopPreparation> preparePlasmaDesktop({
   onStatus?.call('Checking the PC’s Plasma session…');
   var status = await query();
   if (cancelled()) return PlasmaDesktopPreparation.cancelled;
+  if (!sameConnection()) throw StateError('The PC connection changed.');
+  if (status == 'sign-in' && allowFirstSignIn) {
+    onStatus?.call('Checking the PC’s Plasma sign-in screen…');
+    final signIn = await signInToPlasma(
+      device,
+      session,
+      cancelled: cancelled,
+      biometricsAvailable: biometricsAvailable,
+      canSubmit: canSignIn,
+    );
+    if (cancelled()) return PlasmaDesktopPreparation.cancelled;
+    if (!sameConnection()) throw StateError('The PC connection changed.');
+    switch (signIn) {
+      case PlasmaFirstSignIn.signedIn:
+        return PlasmaDesktopPreparation.signedIn;
+      case PlasmaFirstSignIn.cancelled:
+        return PlasmaDesktopPreparation.cancelled;
+      case PlasmaFirstSignIn.alreadySignedIn:
+        status = await query();
+        if (cancelled()) return PlasmaDesktopPreparation.cancelled;
+    }
+  }
   final locked = RegExp(r'^locked ([A-Za-z0-9]+)$').firstMatch(status);
   if (locked != null) {
     if (!sameConnection()) throw StateError('The PC connection changed.');

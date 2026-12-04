@@ -337,6 +337,18 @@ while IFS=' ' read -r xp yp action button delta dx dy; do
 done
 ''';
 
+enum DesktopStartupStage {
+  ssh('Connect over SSH'),
+  session('Find the desktop session'),
+  capture('Start screen capture'),
+  approval('Get KDE screen-sharing approval'),
+  firstFrame('Receive the first desktop frame'),
+  streaming('Keep the desktop stream running');
+
+  const DesktopStartupStage(this.label);
+  final String label;
+}
+
 class RemoteDesktopStream {
   final Device device;
   final SshSession session;
@@ -355,14 +367,16 @@ class RemoteDesktopStream {
   StreamSubscription<String>? _windowsOutput;
   StreamSubscription<String>? _waylandStderr;
   Future<void>? _waylandApproval;
-  Completer<void>? _waylandTextReply;
-  int _waylandTextSequence = 0;
+  Completer<bool>? _waylandInputReply;
+  int _waylandInputSequence = 0;
+  SSHClient? _waylandClient;
   bool _wayland = false;
   Timer? _limit;
   bool _windows = false, _stopped = false;
   final DesktopStreamMode mode;
   final DesktopFrameRate rate;
   int _frameCount = 0, _lastFrameSequence = 0;
+  DesktopStartupStage _stage = DesktopStartupStage.ssh;
   String? _error;
 
   RemoteDesktopStream({
@@ -375,6 +389,7 @@ class RemoteDesktopStream {
   Stream<String> get errors => _errors.stream;
   bool get windows => _windows;
   bool get wayland => _wayland;
+  DesktopStartupStage get stage => _stage;
 
   Future<void> start() async {
     if (!session.isConnected || session.deviceId != device.id) {
@@ -382,6 +397,7 @@ class RemoteDesktopStream {
     }
     final client = session.client;
     if (client == null) throw StateError('Device disconnected.');
+    _stage = DesktopStartupStage.session;
     _windows = device.shellStyle == 'windows';
     if (device.shellStyle == 'auto') {
       final output = utf8.decode(
@@ -395,6 +411,7 @@ class RemoteDesktopStream {
       _fail(StateError('Live desktop sessions stop after 10 minutes.'));
     });
     if (_windows) {
+      _stage = DesktopStartupStage.capture;
       final token = List.generate(
         32,
         (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
@@ -427,6 +444,7 @@ class RemoteDesktopStream {
         final text = utf8.decode(bytes, allowMalformed: true).trim();
         if (text.isNotEmpty) _error = text;
       });
+      _stage = DesktopStartupStage.firstFrame;
       await _ready.future.timeout(const Duration(seconds: 20));
     } else {
       await _startLinux(client);
@@ -477,6 +495,7 @@ class RemoteDesktopStream {
     });
     await inputReady.future.timeout(const Duration(seconds: 10));
     if (_stopped) return;
+    _stage = DesktopStartupStage.capture;
     final captureScript = linuxDesktopCaptureScript(mode, rate);
     final quoted = _shellQuote(linuxDesktopEnvironment + captureScript);
     final channel = await client.execute('sh -lc $quoted');
@@ -485,11 +504,13 @@ class RemoteDesktopStream {
       return;
     }
     _exec = channel;
+    _stage = DesktopStartupStage.firstFrame;
     _stdout = channel.stdout.listen(
       (bytes) {
         try {
           for (final image in _jpeg.add(bytes)) {
             _frameCount++;
+            _stage = DesktopStartupStage.streaming;
             _frames.add(image);
             if (!_ready.isCompleted) _ready.complete();
           }
@@ -508,6 +529,7 @@ class RemoteDesktopStream {
   }
 
   Future<void> _startWayland(SSHClient client) async {
+    _stage = DesktopStartupStage.capture;
     final access = await WaylandAccess.read(
       device,
       session,
@@ -525,6 +547,8 @@ class RemoteDesktopStream {
       throw StateError('The desktop connection changed.');
     }
     _exec = channel;
+    _waylandClient = client;
+    _stage = DesktopStartupStage.approval;
     _waylandStderr = channel.stderr
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -533,6 +557,7 @@ class RemoteDesktopStream {
           try {
             final response = jsonDecode(line);
             if (response is Map && response['portalReady'] == true) {
+              if (_frameCount == 0) _stage = DesktopStartupStage.firstFrame;
               if (!_stopped && identical(client, session.client)) {
                 _waylandApproval ??= access
                     .recordApproval(response['restoreToken'])
@@ -542,18 +567,12 @@ class RemoteDesktopStream {
               }
               return;
             }
-            final reply = _waylandTextReply;
+            final reply = _waylandInputReply;
             if (response is Map &&
-                response['id'] == _waylandTextSequence &&
+                response['id'] == _waylandInputSequence &&
                 reply != null &&
                 !reply.isCompleted) {
-              if (response['ok'] == true) {
-                reply.complete();
-              } else {
-                reply.completeError(
-                  StateError('KDE could not paste the text.'),
-                );
-              }
+              reply.complete(response['ok'] == true);
               return;
             }
           } on FormatException {
@@ -565,6 +584,7 @@ class RemoteDesktopStream {
         try {
           for (final image in _jpeg.add(bytes)) {
             _frameCount++;
+            _stage = DesktopStartupStage.streaming;
             _frames.add(image);
             if (!_ready.isCompleted) _ready.complete();
           }
@@ -579,7 +599,9 @@ class RemoteDesktopStream {
     await _ready.future.timeout(
       const Duration(seconds: 100),
       onTimeout: () => throw StateError(
-        'Approve sharing in the PC’s desktop prompt, then retry.',
+        _stage == DesktopStartupStage.approval
+            ? 'Approve sharing in the PC’s desktop prompt, then retry.'
+            : 'KDE approved sharing, but no video arrived. Retry Live desktop.',
       ),
     );
   }
@@ -589,22 +611,36 @@ class RemoteDesktopStream {
       await sendRemoteKeyboard(device, session, windows: _windows, text: text);
       return;
     }
+    await _sendWaylandInput(
+      waylandKeyboardEvent(text: text),
+      failure: 'KDE could not paste the text.',
+    );
+  }
+
+  Future<void> _sendWaylandInput(
+    Map<String, Object> event, {
+    required String failure,
+  }) async {
     final channel = _exec;
-    if (_stopped || channel == null || _frameCount == 0) {
+    if (_stopped ||
+        channel == null ||
+        _frameCount == 0 ||
+        !identical(_waylandClient, session.client)) {
       throw StateError('Start live desktop first.');
     }
-    if (_waylandTextReply != null) {
-      throw StateError('Text is already being sent.');
+    if (_waylandInputReply != null) {
+      throw StateError('Keyboard input is already being sent.');
     }
-    final event = waylandKeyboardEvent(text: text);
-    event['id'] = ++_waylandTextSequence;
-    final reply = Completer<void>();
-    _waylandTextReply = reply;
+    event['id'] = ++_waylandInputSequence;
+    final reply = Completer<bool>();
+    _waylandInputReply = reply;
     try {
       channel.stdin.add(utf8.encode('${jsonEncode(event)}\n'));
-      await reply.future.timeout(const Duration(seconds: 15));
+      if (!await reply.future.timeout(const Duration(seconds: 15))) {
+        throw StateError(failure);
+      }
     } finally {
-      _waylandTextReply = null;
+      _waylandInputReply = null;
     }
   }
 
@@ -661,6 +697,7 @@ class RemoteDesktopStream {
       try {
         _frames.add(base64Decode(line.substring(split + 1)));
         _frameCount++;
+        _stage = DesktopStartupStage.streaming;
         if (!_ready.isCompleted) _ready.complete();
       } catch (error) {
         _fail(error);
@@ -753,7 +790,7 @@ class RemoteDesktopStream {
     _stopped = true;
     if (!_ready.isCompleted) _ready.complete();
     _limit?.cancel();
-    final reply = _waylandTextReply;
+    final reply = _waylandInputReply;
     if (reply != null && !reply.isCompleted) {
       reply.completeError(StateError('The desktop session ended.'));
     }

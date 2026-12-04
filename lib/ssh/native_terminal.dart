@@ -15,6 +15,7 @@ class NativeTerminal {
   void Function(String data, bool protocol)? onOutput;
   void Function(int, int, int, int)? onResize;
   Future<void> Function()? onPasteRequest;
+  Future<void> Function(String)? onAskLocalModel;
   bool _disposed = false;
 
   NativeTerminal() {
@@ -38,6 +39,8 @@ class NativeTerminal {
           );
         case 'copy':
           await Clipboard.setData(ClipboardData(text: args['text'] as String));
+        case 'askLocalModel':
+          await session.onAskLocalModel?.call(args['text'] as String);
         case 'pasteRequest':
           await session.onPasteRequest?.call();
       }

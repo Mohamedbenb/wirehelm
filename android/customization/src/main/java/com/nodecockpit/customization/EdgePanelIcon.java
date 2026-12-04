@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable;
 
 /** Panel glyphs rendered as vector paths at the display's draw scale. */
 final class EdgePanelIcon extends Drawable {
-    enum Kind { EDIT, SCREENSHOT, SETTINGS, WINDOWS, ADD, BACK, CANCEL, SAVE, MORE, CLIPBOARD, REFRESH, BULB, POWER, TEXT, KEYBOARD }
+    enum Kind { EDIT, SCREENSHOT, SETTINGS, WINDOWS, ADD, BACK, CANCEL, SAVE, MORE, CLIPBOARD, REFRESH, BULB, POWER, TEXT, KEYBOARD, ADMINISTRATOR }
 
     private static final float VIEWPORT = 24f;
     private final ConstantState state;
@@ -132,6 +132,10 @@ final class EdgePanelIcon extends Drawable {
                     line(path, x, 12, x + .1f, 12);
                 }
                 line(path, 7, 15.5f, 17, 15.5f);
+                break;
+            case ADMINISTRATOR:
+                line(path, 4, 6, 12, 3, 20, 6, 20, 12, 17, 17, 12, 21, 7, 17, 4, 12, 4, 6);
+                line(path, 8.5f, 11.5f, 11, 14, 15.5f, 9.5f);
                 break;
             case REFRESH:
                 path.addArc(4, 4, 20, 20, -33, 290);

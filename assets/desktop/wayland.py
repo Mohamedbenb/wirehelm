@@ -1,9 +1,11 @@
 """Wirehelm input and capture through the signed-in desktop's XDG portal."""
 import ctypes
+from pathlib import Path
 import json
 import os
 import signal
 import sys
+import tempfile
 import uuid
 
 import gi
@@ -15,6 +17,84 @@ REMOTE = "org.freedesktop.portal.RemoteDesktop"
 CAST = "org.freedesktop.portal.ScreenCast"
 SESSION = "org.freedesktop.portal.Session"
 REQUEST = "org.freedesktop.portal.Request"
+KWIN = "org.kde.KWin"
+SCRIPTING = "org.kde.kwin.Scripting"
+POLKIT_AGENT = "org.kde.polkit-kde-authentication-agent-1"
+DBUS = "org.freedesktop.DBus"
+
+
+class AdministratorPromptError(ValueError):
+    pass
+
+
+def focused_administrator_window(bus):
+    """Return the focused KWin window ID only if it belongs to KDE's agent."""
+    def call_bus(service, path, interface, method, signature, arguments):
+        return bus.call_sync(
+            service, path, interface, method, GLib.Variant(signature, arguments),
+            None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+        ).unpack()
+
+    (kwin_owner,) = call_bus(DBUS, "/org/freedesktop/DBus", DBUS,
+                            "GetNameOwner", "(s)", (KWIN,))
+    (agent_pid,) = call_bus(DBUS, "/org/freedesktop/DBus", DBUS,
+                           "GetConnectionUnixProcessID", "(s)", (POLKIT_AGENT,))
+    name = "wirehelm-admin-" + uuid.uuid4().hex
+    path = "/org/wirehelm/Prompt" + uuid.uuid4().hex
+    interface = "org.wirehelm.Prompt"
+    info = Gio.DBusNodeInfo.new_for_xml(
+        f'<node><interface name="{interface}"><method name="Report">'
+        '<arg type="s" direction="in"/></method></interface></node>'
+    )
+    loop = GLib.MainLoop()
+    result = []
+
+    def report(_bus, sender, _path, _interface, _method, parameters, invocation):
+        if sender == kwin_owner:
+            result.append(parameters.unpack()[0])
+            loop.quit()
+        invocation.return_value(None)
+
+    def expire():
+        loop.quit()
+        return GLib.SOURCE_CONTINUE
+
+    registration = bus.register_object(path, info.interfaces[0], report, None, None)
+    callback = json.dumps([bus.get_unique_name(), path, interface, "Report"])[1:-1]
+    script = (
+        "const window = workspace.activeWindow;\n"
+        f"const id = window && window.pid === {agent_pid} ? String(window.internalId) : '';\n"
+        f"callDBus({callback}, id);\n"
+    )
+    try:
+        with tempfile.TemporaryDirectory(prefix="wirehelm-prompt-") as directory:
+            file = Path(directory) / "focused.js"
+            file.write_text(script, encoding="utf-8")
+            (script_id,) = call_bus(kwin_owner, "/Scripting", SCRIPTING,
+                                    "loadScript", "(ss)", (str(file), name))
+            if script_id < 0:
+                raise AdministratorPromptError("Could not check which KDE window is focused.")
+            try:
+                call_bus(kwin_owner, f"/Scripting/Script{script_id}",
+                         "org.kde.kwin.Script", "run", "()", ())
+                timer = GLib.timeout_add(2000, expire)
+                try:
+                    loop.run()
+                finally:
+                    GLib.source_remove(timer)
+            finally:
+                call_bus(kwin_owner, "/Scripting", SCRIPTING, "unloadScript", "(s)", (name,))
+    finally:
+        bus.unregister_object(registration)
+    if not result:
+        raise AdministratorPromptError("Could not check which KDE window is focused.")
+    window_id = result[0]
+    if window_id:
+        try:
+            return uuid.UUID(window_id)
+        except ValueError:
+            raise AdministratorPromptError("Could not identify the focused KDE window.") from None
+    return None
 
 MODIFIERS = {
     "ctrl": "Control_L", "alt": "Alt_L", "shift": "Shift_L", "super": "Super_L",
@@ -57,11 +137,14 @@ class Desktop:
         self.failure = None
         self.fd = None
         self.buffer = b""
+        self.administrator_window = None
         self.buttons = set()
         self.node = self.width = self.height = None
         self.keymap = ctypes.CDLL("libxkbcommon.so.0")
         self.keymap.xkb_keysym_from_name.argtypes = (ctypes.c_char_p, ctypes.c_int)
         self.keymap.xkb_keysym_from_name.restype = ctypes.c_uint32
+        self.keymap.xkb_utf32_to_keysym.argtypes = (ctypes.c_uint32,)
+        self.keymap.xkb_utf32_to_keysym.restype = ctypes.c_uint32
 
     def call(self, interface, method, signature, args, path=ROOT):
         return self.bus.call_sync(
@@ -171,8 +254,35 @@ class Desktop:
                         self.stop()
                     raise
 
+    def check_administrator_window(self):
+        try:
+            return focused_administrator_window(self.bus)
+        except (GLib.Error, OSError):
+            raise AdministratorPromptError("Could not check which KDE window is focused.") from None
+
     def keyboard(self, event):
-        if "text" in event:
+        if event.get("verifyAdministratorPrompt") is True:
+            self.administrator_window = self.check_administrator_window()
+            if not self.administrator_window:
+                raise AdministratorPromptError("No KDE administrator prompt is focused on the PC.")
+        elif "administratorPassword" in event:
+            target, self.administrator_window = self.administrator_window, None
+            value = event["administratorPassword"]
+            if (not isinstance(value, str) or not 1 <= len(value) <= 256
+                    or any(not (char == " " or char.isprintable()) for char in value)):
+                raise ValueError("Unsupported password input.")
+            symbols = [self.keymap.xkb_utf32_to_keysym(ord(char)) for char in value]
+            if not all(symbols):
+                raise ValueError("Unsupported password input.")
+            if not target or self.check_administrator_window() != target:
+                raise AdministratorPromptError("The KDE administrator prompt changed. Verify it again.")
+            for symbol in symbols:
+                self.notify("NotifyKeyboardKeysym", "iu", symbol, 1)
+                self.notify("NotifyKeyboardKeysym", "iu", symbol, 0)
+            if self.check_administrator_window() != target:
+                raise AdministratorPromptError("The KDE administrator prompt lost focus before Enter.")
+            self.chord("Return")
+        elif "text" in event:
             value = event["text"]
             if not isinstance(value, str) or not value or len(value.encode()) > 16384 or "\0" in value:
                 raise ValueError("Enter up to 16 KB of text.")
@@ -278,6 +388,8 @@ class Desktop:
                     continue
                 self.keyboard(event)
                 ack = {"ok": True}
+            except AdministratorPromptError as error:
+                ack = {"error": str(error)}
             except (GLib.Error, KeyError, ValueError, TypeError):
                 # Do not report text or input payloads in diagnostics.
                 ack = {"error": "KDE could not send this keyboard or mouse input."}

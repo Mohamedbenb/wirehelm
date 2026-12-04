@@ -1,12 +1,15 @@
 package com.nodecockpit.customization;
 
 import android.animation.ValueAnimator;
+import android.app.ActivityOptions;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.view.*;
 import android.view.animation.DecelerateInterpolator;
@@ -41,6 +44,7 @@ final class EdgePanelController {
     private boolean windowsMode;
     private TextView controlsLink;
     private EdgeControlList controlList;
+    private boolean administratorRequestPending;
     private EdgeControlPage controlDetail;
     private EdgeControlList.Entry controlEntry;
     private View windowDialogCard;
@@ -107,6 +111,7 @@ final class EdgePanelController {
             !settings.edgeActions.bulbDevice.equals(next.edgeActions.bulbDevice)
             ||!settings.edgeActions.pcDevice.equals(next.edgeActions.pcDevice)
             ||!settings.edgeActions.keyboardDevice.equals(next.edgeActions.keyboardDevice)
+            ||!settings.edgeActions.administratorDevice.equals(next.edgeActions.administratorDevice)
             ||!settings.edgeActions.controls.equals(next.edgeActions.controls));
         settings=next; this.safetyAllowed=safetyAllowed;lastSettingsRevision=next.revision;
         windowGuard.active(safetyAllowed&&next.edgePanelEnabled);
@@ -534,6 +539,10 @@ private final android.graphics.Paint paint=new android.graphics.Paint(android.gr
 
     private void showControl(EdgeControlList.Entry entry) {
         if (controlList==null) return;
+        if (entry==EdgeControlList.Entry.ADMINISTRATOR) {
+            openAdministratorPrompt();
+            return;
+        }
         detachControls();
         controlEntry=entry;
         boolean configured=controlConfigured(entry);
@@ -541,8 +550,42 @@ private final android.graphics.Paint paint=new android.graphics.Paint(android.gr
             case BULB -> new EdgeBulbControls(context,main,configured);
             case KEYBOARD -> new EdgeKeyboardControls(context,main,configured);
             case POWER, TEXT -> new EdgePcControls(context,main,entry==EdgeControlList.Entry.TEXT,configured,this::closeImmediately);
+            case ADMINISTRATOR -> throw new AssertionError("Immediate action");
         };
         displayControlsPage(controlDetail.view());
+    }
+
+    @SuppressWarnings("deprecation")
+    private void openAdministratorPrompt() {
+        if (administratorRequestPending) return;
+        String device=settings.edgeActions.controlDevice(EdgeControlList.Entry.ADMINISTRATOR.id);
+        if (device.isEmpty()) {
+            Toast.makeText(context,"Choose a CachyOS PC in Panel actions.",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        EdgeControlList page=controlList;
+        administratorRequestPending=true;
+        EdgeControlRequest request=new EdgeControlRequest(context,main);
+        Bundle args=new Bundle();
+        args.putString("device",device);
+        request.call("administratorPromptIntent",args,result -> {
+            request.close();
+            administratorRequestPending=false;
+            if (controlList!=page) return;
+            PendingIntent launch=result.getParcelable("administratorIntent");
+            try {
+                if (launch!=null) {
+                    if (Build.VERSION.SDK_INT>=34) {
+                        ActivityOptions options=ActivityOptions.makeBasic();
+                        options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                        launch.send(context,0,null,null,null,null,options.toBundle());
+                    } else launch.send();
+                    closeImmediately();
+                    return;
+                }
+            } catch (PendingIntent.CanceledException | SecurityException ignored) {}
+            Toast.makeText(context,result.getString("error","Could not open administrator approval."),Toast.LENGTH_SHORT).show();
+        });
     }
 
     private boolean controlConfigured(EdgeControlList.Entry entry) {

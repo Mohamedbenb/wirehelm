@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_control/customization/local_customization.dart';
@@ -21,7 +22,10 @@ void main() {
         'savedSetups': <dynamic>[],
       };
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(LocalCustomization.channel, (_) async => jsonEncode(data));
+          .setMockMethodCallHandler(
+            LocalCustomization.channel,
+            (_) async => jsonEncode(data),
+          );
       addTearDown(
         () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(LocalCustomization.channel, null),
@@ -38,9 +42,13 @@ void main() {
       ]) {
         expect(find.text(title), findsNothing);
       }
+      expect(find.text('Remote devices').hitTestable(), findsOneWidget);
+      final appManager = find.text('App manager');
+      await tester.scrollUntilVisible(appManager, 160);
+      expect(appManager, findsOneWidget);
       final uiFeatures = find.text('UI features');
-      await tester.scrollUntilVisible(uiFeatures, 250);
-      expect(find.text('App manager'), findsOneWidget);
+      await tester.scrollUntilVisible(uiFeatures, -160);
+      await tester.pumpAndSettle();
       await tester.tap(uiFeatures);
       await tester.pumpAndSettle();
       final link = find.text('Edge panel');

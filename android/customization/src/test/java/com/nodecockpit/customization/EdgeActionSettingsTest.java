@@ -21,4 +21,15 @@ public class EdgeActionSettingsTest {
   String withBulb=EdgeActionSettings.withControlVisibility(withoutBulb,"bulb",true,"bulb-host");
   assertEquals("bulb-host",new EdgeActionSettings(withBulb).bulbDevice);
  }
+ @Test public void administratorShortcutKeepsItsOwnOptInHost() throws Exception {
+  String original="{\"pcDevice\":\"power-pc\",\"keyboardDevice\":\"keyboard-pc\"}";
+  assertFalse(new EdgeActionSettings(original).controls.contains("administrator"));
+  String enabled=EdgeActionSettings.withControlVisibility(original,"administrator",true,"admin-pc");
+  EdgeActionSettings state=new EdgeActionSettings(enabled);
+  assertEquals("admin-pc",state.controlDevice("administrator"));
+  assertEquals("power-pc",state.controlDevice("power"));
+  assertEquals("keyboard-pc",state.keyboardDevice);
+  String disabled=EdgeActionSettings.withControlVisibility(enabled,"administrator",false,"admin-pc");
+  assertEquals("",new EdgeActionSettings(disabled).controlDevice("administrator"));
+ }
 }

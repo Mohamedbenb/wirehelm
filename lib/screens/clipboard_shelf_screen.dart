@@ -6,9 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../customization/local_customization.dart';
+import '../devices/device_connection_service.dart';
+import '../devices/host_key_dialogs.dart';
 import '../models/device.dart';
 import '../services/device_storage.dart';
 import '../services/remote_clipboard.dart';
+import '../ssh/ssh_session.dart';
 import '../ssh/ssh_session_manager.dart';
 import 'devices_screen.dart';
 
@@ -17,7 +20,26 @@ final _clipboardShelfEvents = const EventChannel(
 ).receiveBroadcastStream();
 
 class ClipboardShelfScreen extends StatefulWidget {
-  const ClipboardShelfScreen({super.key});
+  const ClipboardShelfScreen({
+    super.key,
+    this.connectPc = connectClipboardPc,
+    this.sendClip = sendClipboardToPc,
+  });
+
+  final Future<SshSession> Function(
+    Device, {
+    required HostKeyVerifier verifyHostKey,
+  })
+  connectPc;
+  final Future<void> Function(
+    Device,
+    SshSession,
+    Uint8List, {
+    required bool image,
+    required String mime,
+  })
+  sendClip;
+
   @override
   State<ClipboardShelfScreen> createState() => _ClipboardShelfScreenState();
 }
@@ -27,6 +49,7 @@ class _ClipboardShelfScreenState extends State<ClipboardShelfScreen>
   Map<String, dynamic> data = {};
   String query = '';
   String? error;
+  String? _transferStatus;
   bool busy = false, pinned = false, sending = false;
   bool get blocked => busy || sending;
   int generation = 0;
@@ -134,51 +157,35 @@ class _ClipboardShelfScreenState extends State<ClipboardShelfScreen>
         context: context,
         isScrollControlled: true,
         builder: (c) => SafeArea(
-          child: SizedBox(
-            height: 400,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: (MediaQuery.sizeOf(c).height * .65).clamp(0.0, 420.0),
+            ),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const ListTile(
-                  title: Text('Send to PC clipboard'),
-                  subtitle: Text(
-                    'Select a connected computer. Only this item is sent.',
+                const ListTile(title: Text('Send to PC clipboard')),
+                if (devices.isEmpty) ...[
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16),
+                    child: Text('No saved computers. Add one in Devices.'),
                   ),
-                ),
-                Expanded(
-                  child: devices.isEmpty
-                      ? const Center(
-                          child: Text(
-                            'No saved computers. Add one in Devices.',
-                          ),
-                        )
-                      : ListView(
-                          children: devices.map((d) {
-                            final online =
-                                sshSessions
-                                    .existingSession(d.id)
-                                    ?.isConnected ==
-                                true;
-                            return ListTile(
-                              leading: const Icon(Icons.computer),
-                              title: Text(d.name),
-                              subtitle: Text(
-                                online
-                                    ? 'Connected'
-                                    : 'Connect in Devices first',
-                              ),
-                              enabled: online,
-                              onTap: () => Navigator.pop(c, d),
-                            );
-                          }).toList(),
-                        ),
-                ),
-                TextButton(
-                  onPressed: () {
-                    manage = true;
-                    Navigator.pop(c);
-                  },
-                  child: const Text('Open Devices'),
-                ),
+                  TextButton(
+                    onPressed: () {
+                      manage = true;
+                      Navigator.pop(c);
+                    },
+                    child: const Text('Open Devices'),
+                  ),
+                ] else
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      children: [
+                        for (final device in devices) _pcChoice(c, device),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
@@ -192,10 +199,31 @@ class _ClipboardShelfScreenState extends State<ClipboardShelfScreen>
         }
         return;
       }
-      final session = sshSessions.existingSession(target.id);
-      if (session == null || !session.isConnected) {
-        throw StateError('The PC disconnected. Reconnect in Devices.');
+      if (!mounted) return;
+      setState(() => _transferStatus = 'Connecting to ${target.name}…');
+      final hostKeys = HostKeyDialogs();
+      final session = await widget.connectPc(
+        target,
+        verifyHostKey: (device, keyType, fingerprint) async {
+          if (!mounted || ModalRoute.of(context)?.isCurrent != true) {
+            return false;
+          }
+          return hostKeys.verifyHostKey(
+            context: context,
+            device: device,
+            keyType: keyType,
+            fingerprintBytes: fingerprint,
+          );
+        },
+      );
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final client = session.client;
+      if (!clipboardPcConnected(target, session)) {
+        throw StateError(
+          'The PC connection changed. Select it again to retry.',
+        );
       }
+      setState(() => _transferStatus = 'Sending to ${target.name}…');
       final full = await LocalCustomization.call('clipboardShelf', {
         'op': 'detail',
         'id': entry['id'],
@@ -204,7 +232,14 @@ class _ClipboardShelfScreenState extends State<ClipboardShelfScreen>
       final bytes = image
           ? await File(full['image'] as String).readAsBytes()
           : Uint8List.fromList(utf8.encode(full['text'] as String));
-      await sendClipboardToPc(
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!identical(client, session.client) ||
+          !clipboardPcConnected(target, session)) {
+        throw StateError(
+          'The PC connection changed. Select it again to retry.',
+        );
+      }
+      await widget.sendClip(
         target,
         session,
         bytes,
@@ -217,10 +252,38 @@ class _ClipboardShelfScreenState extends State<ClipboardShelfScreen>
         );
       }
     } catch (e) {
-      if (mounted) setState(() => error = '$e');
+      if (mounted) {
+        final message = e is StateError
+            ? e.message.toString()
+            : 'Could not connect or send the clipboard item. Check the PC and try again.';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
     } finally {
-      if (mounted) setState(() => sending = false);
+      if (mounted) {
+        setState(() {
+          sending = false;
+          _transferStatus = null;
+        });
+      }
     }
+  }
+
+  Widget _pcChoice(BuildContext context, Device device) {
+    final connected = clipboardPcConnected(
+      device,
+      sshSessions.existingSession(device.id),
+    );
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return ListTile(
+      leading: Icon(Icons.computer, color: connected ? null : muted),
+      title: Text(
+        device.name,
+        style: connected ? null : TextStyle(color: muted),
+      ),
+      subtitle: Text(connected ? 'Connected' : 'Tap to connect and send'),
+      onTap: () => Navigator.pop(context, device),
+    );
   }
 
   Future<void> addToEdge() async {
@@ -478,14 +541,51 @@ class _ClipboardShelfScreenState extends State<ClipboardShelfScreen>
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
         children: [
           if (blocked) const LinearProgressIndicator(),
+          if (_transferStatus case final status?)
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Semantics(liveRegion: true, child: Text(status)),
+            ),
           if (error != null)
             Padding(
               padding: const EdgeInsets.all(8),
-              child: Text(
-                error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               ),
             ),
+          const SizedBox(height: 12),
+          TextField(
+            decoration: const InputDecoration(
+              labelText: 'Search text or source package',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (v) {
+              query = v;
+              debounce?.cancel();
+              debounce = Timer(const Duration(milliseconds: 300), () {
+                if (mounted) unawaited(load());
+              });
+            },
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FilterChip(
+              label: const Text('Pinned only'),
+              selected: pinned,
+              onSelected: blocked
+                  ? null
+                  : (v) {
+                      setState(() => pinned = v);
+                      unawaited(load());
+                    },
+            ),
+          ),
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 8),
             title: const Text('Save copied items'),
@@ -573,35 +673,6 @@ class _ClipboardShelfScreenState extends State<ClipboardShelfScreen>
                 ),
               ),
             ],
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            decoration: const InputDecoration(
-              labelText: 'Search text or source package',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (v) {
-              query = v;
-              debounce?.cancel();
-              debounce = Timer(const Duration(milliseconds: 300), () {
-                if (mounted) unawaited(load());
-              });
-            },
-          ),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilterChip(
-              label: const Text('Pinned only'),
-              selected: pinned,
-              onSelected: blocked
-                  ? null
-                  : (v) {
-                      setState(() => pinned = v);
-                      unawaited(load());
-                    },
-            ),
           ),
           if (clips.isEmpty && !blocked)
             Padding(

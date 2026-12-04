@@ -1,6 +1,6 @@
 # Clipboard shelf
 
-Open **Features → Clipboard shelf**. **Save copied items** is off by default. Enabling it captures subsequent text/image copies while the personal user is unlocked. The current clipboard is not imported. New screenshots can also be captured automatically as described below. Tap an entry to copy it, hold to view text or an image preview, and use the bookmark/delete controls to pin or remove it. Search matches full saved text or source package. Pinned-only filtering is available.
+Open **Features → Clipboard shelf**. **Save copied items** is off by default. Enabling it captures subsequent text/image copies while the personal user is unlocked. The current clipboard is not imported. New screenshots can also be captured automatically as described below. Tap an entry to copy it, hold to view text or an image preview, and use the bookmark/delete controls to pin or remove it. Search and **Pinned only** are at the top of the shelf. Search matches the full saved text or source package.
 
 ## Retention and privacy
 
@@ -52,9 +52,9 @@ The final app-only candidate is installed, with its installed base.apk SHA-256 m
 
 A saved screenshot is added to the shelf and copied to Android's clipboard, unless a newer explicit clipboard item has arrived since the screenshot was taken. Global capture, image and screenshot settings are checked before copying. Excluding System UI prevents screenshot capture. Other app exclusions do not infer which app's pixels are visible inside a screenshot. Disable this option independently if you want only explicitly copied items. The visible shelf receives private, package-scoped change events and refreshes without a permanent polling loop.
 
-## Send to PC clipboard (build 313)
+## Send to PC clipboard
 
-Every entry has **Send to PC**. Select a computer already connected in Devices; disconnected targets cannot receive an item. Text and supported images are placed in that computer's desktop clipboard, ready to paste. This is one explicit send, not continuous clipboard synchronization. Transfers claim a bounded app-work lease during SSH/SFTP work.
+Every entry has **Send to PC**. The picker lists saved computers. Wirehelm reuses a verified SSH connection when available. Tap a dimmed PC to connect using its saved SSH settings and send the selected item. New or changed host keys use the same verification dialog as Devices. Text and supported images go to that computer’s desktop clipboard, ready to paste. Transfers claim a bounded app-work lease during SSH/SFTP work.
 
 The selected payload is uploaded to a private, uniquely named temporary folder, never embedded in command text. Windows uses the existing interactive desktop helper in STA mode and Windows Forms clipboard APIs, with short retries for a busy clipboard. The computer must have a signed-in desktop; its installed image codecs must support the file. Linux uses `wl-copy` on a reachable Wayland session or `xclip` on X11; desktop environment/session access is required and has not yet been phone-tested. Other operating systems are not claimed supported.
 

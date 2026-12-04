@@ -56,6 +56,7 @@ public final class TerminalView extends View {
     public TerminalRenderer mRenderer;
 
     public TerminalViewClient mClient;
+    public java.util.function.Consumer<String> askLocalModel;
 
     private TextSelectionCursorController mTextSelectionCursorController;
 

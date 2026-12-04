@@ -16,25 +16,70 @@ Open **Remote keyboard** and tap a key or send a draft. On KDE Wayland, approve 
 
 Requires a running Plasma session, Python with GObject bindings, and the KDE XDG Desktop Portal. Typical CachyOS packages are `python-gobject` and `xdg-desktop-portal-kde`. On X11, Wirehelm uses `xdotool`. After a reboot, sign in on the PC once before using Remote keyboard or Live desktop. The Plasma login screen runs separately from your desktop. Once signed in, a locked session can be opened from **Controls → Power controls → Unlock PC**.
 
+## First sign-in after a cold boot (experimental)
+
+The optional [greeter setup](../scripts/plasma-login/setup.sh) allows one SSH account on the PC to run the Wirehelm sign-in helper. It requires Plasma Login Manager on Wayland and a single regular sign-in account.
+
+1. In the checkout on the PC, run `sudo sh scripts/plasma-login/setup.sh YOUR_SSH_USERNAME`.
+2. Save your normal PC password using **Set biometric password** in Wirehelm’s **Verify administrator prompt** tool.
+3. Reboot the PC and leave it at the physical login screen. Connect to the PC in Wirehelm, tap **Controls → Power controls → Unlock PC**, and verify with Android biometrics. **Unlock PC** in the Edge panel uses the same behavior.
+4. Check that the physical monitor opens your usual desktop. Run `sudo sh scripts/plasma-login/setup.sh remove` to remove the helper and its greeter configuration if needed.
+
+The helper verifies the active physical greeter and uses pointer motion to dismiss its idle cover before acquiring focus. It fills the password field using the greeter’s accessibility connection and uses the login button when available, with a temporary Enter key as a fallback. It waits for Plasma to authenticate the password and start the physical desktop session. On build 360, the Edge panel flow was verified after a reboot with no physical interaction at the PC.
+
 ## Remember KDE approval
 
 Open the shield in **Remote keyboard** or **Live desktop** and choose **Turn on**. Start that feature and check **Allow the application to do this without asking next time** in KDE’s prompt on the PC before approving. The phone saves the token in secure storage for the verified SSH host and account. Keyboard-only and live desktop approval are independent. KDE can ask again if the saved approval is no longer valid.
 
 **Turn off and forget** in the same dialog clears the token from this phone. You can end current sharing from Plasma. Remote control requires the desktop user to have a running Plasma session.
 
+## Verify an administrator prompt
+
+Open **Tools → Security & privacy → Administrator password** to save, change, or remove the password for the selected SSH account. Wirehelm reuses the same biometric-protected password for administrator commands, power actions that require sudo, first sign-in, and KDE prompts. Actions that the PC already permits continue without requesting the password. Use **Verify administrator prompt** when the PC is already showing a KDE authentication dialog.
+
+Open **Tools → Security & privacy → Verify administrator prompt** on the CachyOS device while the expected KDE prompt is focused. Enter the PC administrator password and press Enter on the phone. Wirehelm checks the focused KDE authentication window and sends the password and Enter through KDE's keyboard portal. The existing keyboard access approval is shared with **Remote keyboard**. KDE may request it on the PC the first time. The phone reports when the keys were sent. The KDE dialog determines whether authentication succeeded.
+
+**Set biometric password** lets you configure the password in advance. Android encrypts it for the verified SSH host and account. Later, opening the same tool checks for a focused prompt and asks for biometrics before entering the password and submitting it. You can update or forget the saved password from the same screen. The saved password survives a normal reboot and stays usable after the phone's first unlock. The PC needs a signed-in Plasma session.
+
+Enable **Show in Edge panel** in the same tool. **Edge panel → Controls → Verify administrator prompt** shows Android’s biometric dialog over your current screen. Set or update the password from the device tool. The Edge shortcut reuses a matching verified SSH connection or connects with the saved SSH credentials and host key.
+
 ## Wake and open the desktop through the Pi
 
-In the Raspberry Pi’s **Network & Pi health** screen, choose the saved CachyOS PC and use **Wake setup** to save the PC Ethernet MAC if needed. **Wake & open desktop** sends the existing Wake-on-LAN packet through the Pi and waits for SSH. An already reachable PC shows **Open desktop**.
+In the Raspberry Pi’s **Network & Pi health** screen, choose the saved computer in **Target PC**. **PC actions** is immediately below the picker. **Wake & open desktop** sends a Wake-on-LAN packet from the Pi and waits for SSH. An already reachable PC shows **Open desktop**. Use **Wake PC** to send the wake packet only, or **Connect to PC** to open the reachable PC’s device screen. **Wake setup** saves the PC’s Ethernet MAC, and route and health details are further down.
 
-Wirehelm connects to the PC with its saved SSH account. If that account’s existing Plasma Wayland session is locked, Android asks for a fingerprint or the phone’s screen-lock credential. The app unlocks that specific session, wakes the display through KDE, and opens **Live desktop**. Enable saved Live desktop approval before relying on this while away from the PC. After a fresh boot, sign in to Plasma on the PC first.
+Wirehelm connects to the PC with its saved SSH account and uses the same checks as **Unlock PC** before opening **Live desktop**. At the physical Plasma login screen, approve access to the saved PC password using biometrics. An existing locked session asks for phone authentication. An already unlocked session only needs a display check.
 
-Open **Unlock PC** from the CachyOS device’s **Controls → Power controls** to unlock and wake its display without opening a stream.
+Tap **Check remote access** to check the Pi’s current route to the PC’s SSH port, confirm that the greeter helper is installed and that sudo lists it for the SSH account, and see whether this phone has a saved approval for **Live desktop**. KDE validates that approval when a Live desktop session starts.
+
+Use **Unlock PC** to sign in at the physical Plasma login screen, unlock an existing session and wake the display, or wake the display of an already unlocked desktop. Wirehelm checks the PC’s state over the verified SSH connection. The cold-boot path needs the greeter helper and a saved biometric PC password. The regular unlock uses phone authentication. An already unlocked session needs no prompt.
 
 ## Power, text size and displays
 
 **Controls → Power controls** includes Lock, Unlock PC, Sleep, Lock & sleep, Restart and Shut down. Live desktop also offers **Lock & sleep** under its options. Lock & sleep waits for Plasma to report the lock before requesting suspend.
 
 Under **Controls → Display**, **Plasma text size** updates the General, menu, toolbar, taskbar, window title, fixed-width and small font roles while preserving their families and styles. Plasma’s GTK integration can sync the General font to GTK apps. Apps with their own fonts may need to be reopened or configured separately. Use **Display configuration** for resolution and refresh rate, scaling, orientation, primary display, mirroring and logical positions. Changes apply immediately. **Restore previous settings** is available for 15 seconds.
+
+## Local model
+
+Open **Tools → Remote access → Local model** on the connected Linux PC. Tap **Model and context** to choose an installed model for that PC. Refresh checks Ollama and shows whether the selected model is installed or loaded in memory. Wirehelm uses the existing SSH connection and the PC’s loopback Ollama service at `127.0.0.1:11434`. The initial choice is `huihui_ai/qwen2.5-coder-abliterate:14b-instruct`. Choose a token limit for Chat and Agent from the **Max context** dropdown in the model picker. Wirehelm saves it per PC and sends it to Ollama on the next request. Use a value that suits the selected model and the PC’s available memory.
+
+Select output in Terminal or text in an SFTP file preview, then tap **Ask local model**. The excerpt appears in an editable draft. Replies support Markdown, horizontally scrollable code blocks, **Copy code**, and **Paste into terminal**, which opens the command composer. Completed replies show available prompt-token counts, model load time and generation speed.
+
+Each PC keeps its own conversation, draft and active reply while moving between tools. **Stop reply** keeps the text already received. **New chat** clears the conversation. Enable **Save conversation on this phone** in the model picker to retain chat history in encrypted storage across app restarts. Turning it off deletes the saved copy.
+
+### PC jobs and model memory
+
+Switch **Local model** from **Chat** to **Agent** and send a task. Open **Agent jobs** from the toolbar to return to its conversation and action history. The same worker handles all prompts and Qwen chooses which tools to call. Each action records its arguments, a result preview, and the path to its full output on the PC.
+
+The agent can list directories, search text and read numbered excerpts under `~/Projects`, run the existing PC and Android diagnostics, and search public results via Brave Search with a Wikipedia fallback. Public search sends search terms to the active provider and returns result titles and links. The PC saves conversations and tool results under `~/.local/state/wirehelm/model-jobs/`, and the worker can finish after the Pixel disconnects. Use absolute project paths or paths relative to `~/Projects`. The host can choose a different project root via `WIREHELM_AGENT_ROOT` in its SSH environment.
+
+Job conversations summarize older turns when they approach the selected context budget. The worker reserves room for tool calls and a reply using a conservative UTF-8 size estimate, retains the current prompt, and keeps the originals on disk. Temporary chat continues to use the existing phone-side conversation.
+
+Inside an Agent job, the model and context buttons set the options for the next turn. The job remembers the latest primary model and context it used. A completed reply shows the model and the prompt tokens Ollama reported when available. Use **Stop job** to interrupt the active turn and **Retry** to submit the latest unsuccessful turn with its original prompt and preceding history.
+
+Tap **Request second opinion** on a completed reply and choose a second model. Wirehelm gives that model the original request and excerpts from recorded tool results. The reviewer can inspect further and saves its answer as a labeled turn in the same job. The next ordinary follow-up uses the job's primary model.
+
+Tap the model name for **Load now**, **Unload now**, the idle timeout, context size, and available GPU memory usage and expiry for loaded models. The default idle timeout is five minutes. An unload requested while a PC job is using that model takes effect after its last active job. With immediate unloading after replies selected, explicit preload keeps the model ready for five minutes.
 
 ## Other desktop tools
 

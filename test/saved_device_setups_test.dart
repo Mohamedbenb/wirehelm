@@ -61,7 +61,9 @@ void main() {
       );
       expect(calls.any((c) => c.method == 'rollback'), false);
       await tester.scrollUntilVisible(find.text('UI features'), 200);
-      await tester.tap(find.text('UI features'));
+      await tester.scrollUntilVisible(find.text('UI features'), 160);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('UI features').hitTestable());
       await tester.pumpAndSettle();
       await tester.tap(find.text('Network speed'));
       await tester.pumpAndSettle();

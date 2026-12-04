@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import '../widgets/desktop_surface.dart';
+import '../widgets/desktop_recovery.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,12 +21,14 @@ class RemoteDesktopScreen extends StatefulWidget {
   final Device device;
   final SshSession session;
   final bool startOnOpen;
+  final Future<void> Function()? onReconnect;
 
   const RemoteDesktopScreen({
     super.key,
     required this.device,
     required this.session,
     this.startOnOpen = false,
+    this.onReconnect,
   });
 
   @override
@@ -45,6 +48,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
   bool _decodingFrame = false;
   int _generation = 0;
   String? _error;
+  DesktopStartupStage _failureStage = DesktopStartupStage.ssh;
   bool _starting = false;
   bool _fullScreen = false;
   bool _requestingSleep = false;
@@ -110,7 +114,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
     if (mounted) setState(() => _fullScreen = enabled);
   }
 
-  Future<void> _start() async {
+  Future<void> _start({bool reconnect = false}) async {
     await _preferencesReady;
     if (!mounted || _starting || _live || _backgroundStop != null) return;
     _generation++;
@@ -119,9 +123,23 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
     setState(() {
       _starting = true;
       _error = null;
+      _failureStage = DesktopStartupStage.ssh;
       _displayed.value = null;
     });
     _releaseFrameAfterPaint(previous);
+    final generation = _generation;
+    final onReconnect = widget.onReconnect;
+    if (reconnect && !widget.session.isConnected && onReconnect != null) {
+      try {
+        await onReconnect();
+      } catch (_) {
+        if (mounted && generation == _generation) {
+          _onError('Could not reconnect to ${widget.device.name} over SSH.');
+        }
+        return;
+      }
+      if (!mounted || generation != _generation) return;
+    }
     final stream = RemoteDesktopStream(
       device: widget.device,
       session: widget.session,
@@ -134,7 +152,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
       onError: _onError,
       onDone: () {
         if (mounted && _stream == stream && !_starting) {
-          setState(() => _error ??= 'Desktop stream ended.');
+          _onError('Desktop stream ended.');
         }
       },
     );
@@ -146,8 +164,10 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
       if (mounted && _stream == stream) {
         setState(() {
           _starting = false;
-          _error = '$error';
+          _failureStage = stream.stage;
+          _error = _errorText(error);
         });
+        if (_fullScreen) unawaited(_setFullScreen(false));
       }
       await _disposeStream(stream);
     }
@@ -191,15 +211,20 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
     if (!mounted) return;
     setState(() {
       _starting = false;
-      _error = '$error';
+      _failureStage = _stream?.stage ?? DesktopStartupStage.ssh;
+      _error = _errorText(error);
     });
     final stream = _stream;
     if (stream != null) unawaited(_disposeStream(stream));
+    if (_fullScreen) unawaited(_setFullScreen(false));
   }
+
+  String _errorText(Object error) =>
+      error is StateError ? error.message.toString() : '$error';
 
   Future<void> _stop() async {
     final stream = _stream;
-    if (stream == null) return;
+    if (stream == null && !_starting) return;
     _generation++;
     _pendingFrame = null;
     final previous = _frame;
@@ -209,7 +234,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
       _displayed.value = null;
     });
     _releaseFrameAfterPaint(previous);
-    await _disposeStream(stream);
+    if (stream != null) await _disposeStream(stream);
   }
 
   Future<void> _sendText() async {
@@ -270,6 +295,12 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
       }
     }
   }
+
+  Widget _desktopKeyboardButton() => IconButton(
+    tooltip: 'Type text',
+    onPressed: _live ? _sendText : null,
+    icon: const Icon(Icons.keyboard_outlined),
+  );
 
   Future<void> _clickAtPointer(String button) async {
     if (!_live) return;
@@ -346,7 +377,29 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
       ValueListenableBuilder<ui.Image?>(
         valueListenable: _displayed,
         builder: (context, image, _) {
-          if (image == null || _error != null) {
+          if (_error case final details?) {
+            return ColoredBox(
+              color: Theme.of(context).colorScheme.surface,
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: DesktopRecovery(
+                      device: widget.device,
+                      session: widget.session,
+                      stage: widget.session.isConnected
+                          ? _failureStage.label
+                          : DesktopStartupStage.ssh.label,
+                      details: details,
+                      onRetry: () => _start(reconnect: true),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+          if (image == null) {
             return ColoredBox(
               color: Colors.black,
               child: Center(
@@ -356,9 +409,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        _error == null
-                            ? Icons.desktop_windows_outlined
-                            : Icons.desktop_access_disabled_outlined,
+                        Icons.desktop_windows_outlined,
                         size: 48,
                         color: Colors.white70,
                       ),
@@ -366,9 +417,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                       Text(
                         _starting
                             ? 'Connecting to the desktop…'
-                            : _error == null
-                            ? 'Live desktop is off'
-                            : 'Could not start live view',
+                            : 'Live desktop is off',
                         style: Theme.of(context).textTheme.titleMedium
                             ?.copyWith(color: Colors.white),
                         textAlign: TextAlign.center,
@@ -380,22 +429,12 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                           style: TextStyle(color: Colors.white70),
                         ),
                       ],
-                      if (_error != null) ...[
-                        const SizedBox(height: 12),
-                        SelectableText(
-                          _error!,
-                          style: const TextStyle(color: Colors.white70),
-                          textAlign: TextAlign.center,
-                        ),
-                      ],
                       if (!_starting && !_live) ...[
                         const SizedBox(height: 20),
                         FilledButton.icon(
                           onPressed: _start,
                           icon: const Icon(Icons.play_arrow),
-                          label: Text(
-                            _error == null ? 'Start live view' : 'Retry',
-                          ),
+                          label: const Text('Start live view'),
                         ),
                       ],
                     ],
@@ -468,11 +507,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                       ),
                       _optionsMenuButton(),
                       if (_live) ...[
-                        IconButton(
-                          tooltip: 'Type text',
-                          onPressed: _sendText,
-                          icon: const Icon(Icons.keyboard_outlined),
-                        ),
+                        _desktopKeyboardButton(),
                         IconButton(
                           tooltip: 'Left click',
                           onPressed: () => _clickAtPointer('left'),
@@ -697,13 +732,8 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
               mode: WaylandAccessMode.desktop,
               enabled: !_starting,
             ),
-          if (_frame != null)
-            IconButton(
-              tooltip: 'Type text',
-              onPressed: _live ? _sendText : null,
-              icon: const Icon(Icons.keyboard_outlined),
-            ),
-          if (_frame != null)
+          if (_live && _frame != null) ...[_desktopKeyboardButton()],
+          if (_live && _frame != null)
             IconButton(
               tooltip: 'Full screen · landscape',
               onPressed: () => _setFullScreen(true),
@@ -742,7 +772,7 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                   ],
                 ),
               ),
-            if (_frame != null)
+            if (_frame != null && _error == null)
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 12,
@@ -750,17 +780,11 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                 ),
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.circle,
-                      size: 12,
-                      color: _error == null ? Colors.green : Colors.red,
-                    ),
+                    Icon(Icons.circle, size: 12, color: Colors.green),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        _error != null
-                            ? 'Live view stopped. Tap Details for the error.'
-                            : _inputMode == DesktopInputMode.pointer
+                        _inputMode == DesktopInputMode.pointer
                             ? 'Trackpad: swipe to move · tap to click in place · double-tap and hold to drag · ${_sensitivity.label}'
                             : 'Direct touch: tap to click, drag to move items · right-click button',
                         maxLines: 2,
@@ -768,27 +792,6 @@ class _RemoteDesktopScreenState extends State<RemoteDesktopScreen>
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
-                    if (_error != null)
-                      TextButton(
-                        onPressed: () => showDialog<void>(
-                          context: context,
-                          builder: (context) => AlertDialog(
-                            title: const Text('Live desktop error'),
-                            content: SingleChildScrollView(
-                              child: SelectableText(_error!),
-                            ),
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('Close'),
-                              ),
-                            ],
-                          ),
-                        ),
-                        child: const Text('Details'),
-                      ),
-                    if (_error != null)
-                      TextButton(onPressed: _start, child: const Text('Retry')),
                   ],
                 ),
               ),

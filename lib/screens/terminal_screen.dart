@@ -1,3 +1,5 @@
+import 'local_model_screen.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -41,7 +43,13 @@ String terminalComposerCommand(String text, {required bool windows}) {
 class TerminalScreen extends StatefulWidget {
   final Device device;
   final SshSession? session;
-  const TerminalScreen({super.key, required this.device, this.session});
+  final String? initialCommand;
+  const TerminalScreen({
+    super.key,
+    required this.device,
+    this.session,
+    this.initialCommand,
+  });
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
 }
@@ -91,6 +99,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _persistent = persistent;
       persistent.state.addListener(_terminalChanged);
       persistent.terminal.native?.onPasteRequest = _paste;
+      persistent.terminal.native?.onAskLocalModel = _askModel;
       persistent.terminal.onOutput = _sendOutput;
       persistent.terminal.onResize = (w, h, pw, ph) => persistent.resize(
         width: w,
@@ -99,6 +108,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
         pixelHeight: ph,
       );
       await _start();
+      if (mounted && _ready && widget.initialCommand != null) {
+        await _compose(widget.initialCommand);
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -251,8 +263,35 @@ class _TerminalScreenState extends State<TerminalScreen> {
     }
   }
 
-  Future<void> _compose() async {
-    final editor = TextEditingController();
+  Future<void> _askModel([String? excerpt]) async {
+    final terminal = _terminal;
+    if (!_ready || terminal == null) return;
+    final selection = _controller.selection;
+    final native = _persistent?.terminal.native;
+    final text =
+        excerpt ??
+        (native != null
+            ? await native.text()
+            : selection == null
+            ? ''
+            : terminal.buffer.getText(selection));
+    if (!mounted) return;
+    if (text.isEmpty) {
+      _notice('Long-press and drag to select terminal output first.');
+      return;
+    }
+    final code = await LocalModelScreen.open(
+      context,
+      widget.device,
+      _session,
+      'Terminal output:\n$text',
+      fromTerminal: true,
+    );
+    if (mounted && _ready && code != null) await _compose(code);
+  }
+
+  Future<void> _compose([String? initial]) async {
+    final editor = TextEditingController(text: initial);
     final result = await showDialog<({String text, bool run})>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -311,7 +350,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
             ),
             TextButton(
               onPressed:
-                  editor.text.contains('\n') || editor.text.contains('\r')
+                  editor.text.contains(RegExp(r'[\x00-\x1f\x7f]'))
                   ? null
                   : () =>
                         Navigator.pop(context, (text: editor.text, run: false)),
@@ -405,6 +444,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     _persistent?.state.removeListener(_terminalChanged);
     if (_persistent != null) {
       _persistent!.terminal.native?.onPasteRequest = null;
+      _persistent!.terminal.native?.onAskLocalModel = null;
       _terminal!.onOutput = null;
       _terminal!.onResize = null;
     }
@@ -639,6 +679,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                   _paste();
                 case 'copy':
                   _copy();
+                case 'askModel':
+                  _askModel();
                 case 'copyAll':
                   _copy(all: true);
                 case 'compose':
@@ -679,6 +721,13 @@ class _TerminalScreenState extends State<TerminalScreen> {
               _menuItem('paste', 'Paste', Icons.content_paste, enabled: _ready),
               const PopupMenuDivider(),
               _menuItem('copy', 'Copy selection', Icons.content_copy),
+              if (widget.device.supportsLocalModel)
+                _menuItem(
+                  'askModel',
+                  'Ask local model',
+                  Icons.memory,
+                  enabled: _ready,
+                ),
               _menuItem('copyAll', 'Copy scrollback', Icons.copy_all),
               _menuItem('bottom', 'Latest output', Icons.vertical_align_bottom),
               const PopupMenuDivider(),
@@ -752,6 +801,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               layoutDirection: TextDirection.ltr,
                               creationParams: {
                                 'id': _persistent!.terminal.native!.id,
+                                'askLocalModel':
+                                    widget.device.supportsLocalModel,
                                 'fontSize': _fontSize,
                               },
                               creationParamsCodec: const StandardMessageCodec(),

@@ -162,6 +162,9 @@ class WaylandKeyboard {
       if (canSend != null && !await canSend()) {
         throw StateError('The keyboard page is closed.');
       }
+      if (_closed || !isActiveFor(session)) {
+        throw StateError('The desktop connection changed.');
+      }
       _channel!.stdin.add(utf8.encode('${jsonEncode(event)}\n'));
       final response = await _read(const Duration(seconds: 30));
       if (response['ok'] != true) {

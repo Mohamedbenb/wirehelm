@@ -9,7 +9,12 @@ enum EdgePanelControl {
   bulb('bulb', 'Smart bulb', 'bulbDevice'),
   power('power', 'PC power', 'pcDevice'),
   textSize('text', 'PC text size', 'pcDevice'),
-  keyboard('keyboard', 'Remote keyboard', 'keyboardDevice');
+  keyboard('keyboard', 'Remote keyboard', 'keyboardDevice'),
+  administrator(
+    'administrator',
+    'Verify administrator prompt',
+    'administratorDevice',
+  );
 
   const EdgePanelControl(this.id, this.label, this.hostKey);
 
