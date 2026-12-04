@@ -1,12 +1,16 @@
 # Wirehelm handoff
 
-## Source changes after build 364
+## Installed build
+
+Wirehelm **1.38.59 (365)** was installed in place over local wireless ADB on the Pixel 10. Android reported version 1.38.59 and build 365. The installed base APK matched `build/artifacts/Wirehelm-1.38.59-build365.apk` with SHA-256 `54913195080fad5742902b443e806eb6af14d74441ea067beb8f9fc99e2c9e31`. The signing certificate matched build 364, the APK passed the Xposed entry check, and SystemUI stayed on PID 22486. The updater serves build 350.
+
+Flutter analysis, 231 Flutter tests, host checks, and the ARM64 release build passed. The new layout still needs a hands-on check on the Pixel.
 
 The app exposes **Remote devices** directly on the home screen. A device’s **Tools** tab groups SSH and desktop actions under **Remote access**, with **Security & privacy** for administrator credentials, KDE prompts and private Firefox backups. PC power tiles have full-size tap targets and reflow for narrower screens and larger text.
 
-**Network & Pi health** places the target PC and the primary desktop action above setup and diagnostics. Clipboard search keeps a fixed page title during transfers. These layout changes are in source and await visual validation on the Pixel.
+**Network & Pi health** places the target PC and the primary desktop action above setup and diagnostics. Clipboard search keeps a fixed page title during transfers.
 
-## Installed build
+## Earlier builds
 
 Wirehelm **1.38.58 (364)** was installed in place over local wireless ADB on the Pixel 10. Android reported version 1.38.58 and build 364. The installed base APK matched `build/artifacts/Wirehelm-1.38.58-build364.apk` with SHA-256 `543741bf30a1feeaccdc9824202405742f5ef2b6e8ca7a200f01a5d262fa31c4`. The updater serves build 350.
 
