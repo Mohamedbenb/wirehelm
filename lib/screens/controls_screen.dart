@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'infrastructure_screen.dart';
+import 'workflows_screen.dart';
 import '../services/infrastructure.dart';
 
 import 'package:flutter/services.dart';
@@ -1298,6 +1299,8 @@ class _ControlsScreenState extends State<ControlsScreen>
       'media',
       'text_size',
       'plasma_display',
+      'workflows',
+      'infrastructure',
       'smart_bulb',
       'network_health',
       'bluetooth',
@@ -1396,6 +1399,9 @@ class _ControlsScreenState extends State<ControlsScreen>
           case 'smart_bulb':
             if (!_isLinuxDevice) return;
             screen = SmartBulbScreen(bulb: SmartBulb(_device, _session));
+          case 'workflows':
+            if (!_isLinuxDevice) return;
+            screen = WorkflowsScreen(api: Infrastructure(_device, _session));
           case 'infrastructure':
             if (!_isLinuxDevice) return;
             screen = InfrastructureScreen(
@@ -1764,6 +1770,12 @@ class _ControlsScreenState extends State<ControlsScreen>
           _DeviceTool('media', 'Camera & microphone', Icons.videocam_outlined),
         ], connected),
         _buildToolGroup('Device & network', [
+          if (_isLinuxDevice)
+            const _DeviceTool(
+              'workflows',
+              'Workflows',
+              Icons.account_tree_outlined,
+            ),
           if (_isLinuxDevice)
             const _DeviceTool(
               'infrastructure',

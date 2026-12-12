@@ -12,7 +12,7 @@ import time
 
 ROOT = Path.home() / '.local/state/wirehelm/recorder'
 UNIT = 'wirehelm-recorder.service'
-VERSION = 2
+VERSION = 3
 DEFAULT = dict(interval=30, days=7, ram=90, disk=90, temperature=90)
 LIMITS = dict(interval=(10, 300), days=(1, 30), ram=(50, 100),
               disk=(50, 100), temperature=(50, 110))
@@ -68,6 +68,12 @@ def database():
             db.execute("""insert or ignore into metrics select t,json_extract(data,'$.cpu'),
                        json_extract(data,'$.ram'),json_extract(data,'$.gpu[0]') from samples""")
             db.execute('pragma user_version=2')
+    db.executescript("""
+        create table if not exists workflows(id integer primary key autoincrement,
+            revision integer default 1, data text, last integer);
+        create table if not exists runs(id integer primary key autoincrement, data text);
+        pragma user_version=3;
+    """)
     return db
 
 
@@ -224,7 +230,163 @@ def latest(db):
     return json.loads(row[0]) if row else {}
 
 
+# Actions are fixed operations. Only observations that are safe to repeat can retry.
+ACTIONS = {
+    'summary': 'Record system health',
+    'services': 'Check SSH and Ollama in parallel',
+    'processes': 'Record top memory users',
+    'notify': 'Notify on the Linux desktop',
+}
+TRIGGERS = {
+    'manual': 'Manual only',
+    'hourly': 'Hourly',
+    'daily': 'Every 24 hours',
+    'Memory threshold reached': 'Memory threshold reached',
+    'CPU temperature threshold reached': 'CPU temperature threshold reached',
+    'Disk threshold reached': 'Disk threshold reached',
+    'Out of memory event': 'Out of memory event',
+    'GPU driver error': 'GPU driver error',
+    'Btrfs error counter increased': 'Btrfs error counter increased',
+    'New boot detected': 'New boot detected',
+}
+CONDITIONS = {'always': 'Always', 'pressure': 'RAM at or above threshold',
+              'healthy': 'RAM below threshold'}
+
+
+def validate_plan(plan):
+    name = plan['name'].strip()
+    steps = plan['steps']
+    if (not name or len(name) > 48 or not name.isprintable()
+            or plan['trigger'] not in TRIGGERS or not 1 <= len(steps) <= 8):
+        raise ValueError('Choose a name, trigger and 1–8 steps.')
+    clean = []
+    for step in steps:
+        action = step['action']
+        condition = step['condition']
+        if action not in ACTIONS or condition not in CONDITIONS:
+            raise ValueError('Unknown action or condition.')
+        clean.append(dict(action=action, condition=condition,
+                          retry=action != 'notify' and step.get('retry') is True))
+    return dict(name=name, trigger=plan['trigger'], steps=clean)
+
+
+def workflow_list(db):
+    plans = [dict(json.loads(data), id=i, revision=rev) for i, rev, data in
+             db.execute('select id,revision,data from workflows order by id')]
+    history = [json.loads(row[0]) for row in db.execute(
+        'select data from runs order by id desc limit 40')]
+    return dict(plans=plans, history=history, actions=ACTIONS,
+                triggers=TRIGGERS, conditions=CONDITIONS,
+                active=optional('systemctl', '--user', 'is-active', UNIT) == 'active')
+
+
+def edit_workflow(db, q):
+    with db:
+        db.execute('begin immediate')
+        if q['action'] == 'workflowDelete':
+            cursor = db.execute('delete from workflows where id=? and revision=?',
+                                (q['id'], q['revision']))
+        else:
+            data = json.dumps(validate_plan(q))
+            now = int(time.time())
+            if q.get('id') is None:
+                if db.execute('select count(*) from workflows').fetchone()[0] >= 20:
+                    raise ValueError('Up to 20 workflows per host.')
+                cursor = db.execute('insert into workflows(data,last) values(?,?)', (data, now))
+            else:
+                cursor = db.execute('update workflows set data=?,revision=revision+1,last=? '
+                                    'where id=? and revision=?', (data, now, q['id'], q['revision']))
+        if cursor.rowcount != 1:
+            raise ValueError('Workflow changed. Refresh and try again.')
+
+
+def service_state(unit):
+    result = subprocess.run(['systemctl', 'is-active', unit], timeout=3,
+                            capture_output=True, text=True)
+    if result.returncode not in (0, 3, 4):
+        raise ValueError('Service status unavailable.')
+    return result.stdout.strip() or 'unknown'
+
+
+def perform_action(action, sample, name, results):
+    if action == 'summary':
+        return f"RAM {sample['ram']}% · Disk {sample['disk']}% · Swap {sample['swap']} MiB"
+    if action == 'processes':
+        return ', '.join(f"{p['name']} ({p['mib']} MiB)" for p in sample['topRam']) or 'No readings'
+    if action == 'services':
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ssh, ollama = pool.map(service_state, ['sshd.service', 'ollama.service'])
+        return f'SSH {ssh} · Ollama {ollama}'
+    if action == 'notify':
+        body = results[-1]['detail'] if results else 'Workflow reached notification step'
+        run('notify-send', '--app-name=Wirehelm', '--', name, body, timeout=3)
+        return 'Notification sent'
+    raise ValueError('Unsupported action.')
+
+
+def execute_plan(db, plan, sample, trigger):
+    pressure = sample['ram'] >= config(db)['ram']
+    results = []
+    for step in plan['steps']:
+        action = step['action']
+        condition = step['condition']
+        row = dict(label=ACTIONS[action], attempts=0)
+        if condition != 'always' and (condition == 'pressure') != pressure:
+            row.update(state='skipped', detail='Condition did not match')
+        else:
+            for attempt in range(2 if step['retry'] else 1):
+                row['attempts'] = attempt + 1
+                try:
+                    detail = perform_action(action, sample, plan['name'], results)
+                    row.update(state='complete', detail=detail)
+                    break
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    row.update(state='failed', detail=type(error).__name__)
+        results.append(row)
+        if row['state'] == 'failed':
+            break
+    result = dict(name=plan['name'], time=int(time.time()), trigger=trigger,
+                  sampleTime=sample['t'], steps=results)
+    with db:
+        db.execute('insert into runs(data) values(?)', (json.dumps(result),))
+        db.execute('delete from runs where id <= (select max(id)-40 from runs)')
+    return result
+
+
+def due_workflows(db, sample, events):
+    now = sample['t']
+    for ident, revision, data, last in db.execute(
+            'select id,revision,data,last from workflows').fetchall():
+        plan = json.loads(data)
+        trigger = plan['trigger']
+        interval = {'hourly': 3600, 'daily': 86400}.get(trigger)
+        if trigger == 'manual':
+            continue
+        if interval:
+            if now-last < interval:
+                continue
+        elif not any(label == trigger and last < t <= now for t, label in events):
+            continue
+        with db:
+            claimed = db.execute('update workflows set last=? where id=? and revision=? and last=?',
+                                 (now, ident, revision, last)).rowcount
+        if claimed:
+            yield ident, revision, plan, sample
+
+
+def run_due(ident, revision, plan, sample):
+    from contextlib import closing
+    with closing(database()) as db:
+        if db.execute('select 1 from workflows where id=? and revision=?',
+                      (ident, revision)).fetchone():
+            execute_plan(db, plan, sample, plan['trigger'])
+
+
 def collect(db):
+    from concurrent.futures import ThreadPoolExecutor
+    workers = ThreadPoolExecutor(max_workers=2)
+    pending = {}
     old, previous = latest(db), {}
     since = max(old.get('t', 0), int(time.time())-3600)
     while True:
@@ -240,6 +402,14 @@ def collect(db):
                                 '--grep=Reached target .*Shutdown|Shutting down', '_PID=1')
             events.append((t, 'Previous shutdown recorded' if shutdown else 'Previous shutdown unconfirmed'))
         record(db, sample, old, cfg, events)
+        for ident, future in list(pending.items()):
+            if future.done():
+                if future.exception():
+                    print('Workflow execution failed', file=sys.stderr)
+                del pending[ident]
+        for job in due_workflows(db, sample, events):
+            if job[0] not in pending:
+                pending[job[0]] = workers.submit(run_due, *job)
         old = sample
         time.sleep(5 if sample['ram'] >= cfg['ram'] or (sample['cpu'] or 0) > 85 else cfg['interval'])
 
@@ -283,6 +453,18 @@ def request(q):
             raise ValueError('Unsupported unit name.')
         return dict(log=run('journalctl','-q','--no-pager','-n','30','-u',q['unit'])[-10000:])
     db = database()
+    if action in ('workflowSave', 'workflowDelete'):
+        edit_workflow(db, q)
+        return {}
+    if action == 'workflows':
+        return workflow_list(db)
+    if action == 'workflowRun':
+        row = db.execute('select data from workflows where id=? and revision=?',
+                         (q['id'], q['revision'])).fetchone()
+        if not row:
+            raise ValueError('Workflow changed. Refresh and try again.')
+        sample, _ = snapshot({}, {})
+        return execute_plan(db, json.loads(row[0]), sample, 'manual')
     if action == 'incident':
         t = int(q['time'])
         rows = db.execute('select data from samples where t between ? and ? order by t',

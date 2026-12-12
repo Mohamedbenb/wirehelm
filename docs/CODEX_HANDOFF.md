@@ -1,5 +1,11 @@
 # Wirehelm handoff
 
+## Linux diagnostic workflows
+
+Build **1.43.0 (405)** adds **Devices → Linux host → Tools → Workflows** and optional Edge shortcuts for the selected CachyOS host. See [Workflows](INFRASTRUCTURE.md#workflows) for the action catalog and event triggers. The existing Pi wake and interactive desktop flows remain separate. The CachyOS recorder was updated to schema 3. Its service reported active and retained 19,323 samples. Manual and scheduled runs passed in an isolated database with health, service and process steps. No live workflows were configured.
+
+Flutter analysis, 13 focused Flutter tests, 12 recorder tests, native Edge settings tests, release signing and APK packaging passed. Wireless ADB was unavailable and Remote ADB refused the connection. The last verified installed build is 404. Hook 211 activation, live Edge use and desktop notifications await validation.
+
 ## CachyOS display presets
 
 Wirehelm **1.42.21 (404)** adds an opt-in **Display presets** picker under **Edge panel → Controls**. Enable it from the CachyOS device’s **Controls → Display configuration**. Tap Gaming, Work, or Watching to apply that PC’s preset directly. **Plasma text size** now lives inside **Display configuration**.

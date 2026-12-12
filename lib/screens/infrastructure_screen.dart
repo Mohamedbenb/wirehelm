@@ -234,7 +234,7 @@ class _InfrastructureState extends State<InfrastructureScreen> {
           leading: const Icon(Icons.warning_amber),
           title: Text(warning),
         ),
-      if (!active || d['version'] < 2)
+      if (!active || d['version'] < 3)
         FilledButton.tonalIcon(
           onPressed: busy ? null : () => recorder(false),
           icon: const Icon(Icons.fiber_manual_record),

@@ -80,3 +80,52 @@ class RecorderTest(unittest.TestCase):
             data=r.report(self.db,1)
         self.assertIn('available',data['sample'])
         self.assertEqual(r.latest(self.db),{})
+
+    def plan(self, trigger='manual'):
+        return dict(action='workflowSave', name='Check PC', trigger=trigger,
+                    steps=[dict(action='summary', condition='always', retry=True),
+                           dict(action='notify', condition='pressure', retry=True)])
+
+    def test_schedule_and_event_claims_do_not_repeat(self):
+        with patch.object(r.time, 'time', return_value=100):
+            r.edit_workflow(self.db, self.plan('hourly'))
+            r.edit_workflow(self.db, self.plan('Out of memory event'))
+            r.edit_workflow(self.db, self.plan())
+        events = [(3500, 'Out of memory event')]
+        self.assertEqual(len(list(r.due_workflows(self.db, self.sample(3600), events))), 1)
+        self.assertEqual(len(list(r.due_workflows(self.db, self.sample(3700), events))), 1)
+        self.assertEqual(list(r.due_workflows(self.db, self.sample(3700), events)), [])
+
+    def test_retry_conditions_and_stop(self):
+        plan = r.validate_plan(self.plan())
+        self.assertFalse(plan['steps'][1]['retry'])
+        with patch.object(r, 'perform_action', side_effect=[OSError(), 'ok']) as action:
+            result = r.execute_plan(self.db, plan, self.sample(1), 'manual')
+            self.assertEqual(action.call_count, 2)
+            self.assertEqual(result['steps'][1]['state'], 'skipped')
+        with patch.object(r, 'perform_action', side_effect=OSError()) as action:
+            result = r.execute_plan(self.db, plan, self.sample(1, ram=97), 'manual')
+            self.assertEqual(action.call_count, 2)
+            self.assertEqual(len(result['steps']), 1)
+            self.assertEqual(result['steps'][0]['state'], 'failed')
+
+    def test_stale_edits_and_unapproved_actions(self):
+        plan = self.plan()
+        r.edit_workflow(self.db, plan)
+        plan.update(id=1, revision=1)
+        r.edit_workflow(self.db, plan)
+        with self.assertRaises(ValueError):
+            r.edit_workflow(self.db, plan)
+        with self.assertRaises(ValueError):
+            r.request(dict(action='workflowRun', id=1, revision=1))
+        plan['steps'][0]['action'] = 'terminate'
+        with self.assertRaises(ValueError):
+            r.validate_plan(plan)
+        r.edit_workflow(self.db, dict(action='workflowDelete', id=1, revision=2))
+        self.assertIsNone(self.db.execute('select * from workflows').fetchone())
+
+    def test_history_bound(self):
+        plan = r.validate_plan(self.plan())
+        for n in range(42):
+            r.execute_plan(self.db, plan, self.sample(n, swap=0), 'manual')
+        self.assertEqual(self.db.execute('select count(*) from runs').fetchone()[0], 40)

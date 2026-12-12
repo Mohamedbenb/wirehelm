@@ -82,6 +82,7 @@ final class EdgePcControls implements EdgeControlPage {
         String method = switch (entry) {
             case TEXT -> "textRead";
             case DISPLAY -> "displayRead";
+            case WORKFLOWS -> "workflowsRead";
             default -> "pcRead";
         };
         request(method, new Bundle(), null);
@@ -103,7 +104,8 @@ final class EdgePcControls implements EdgeControlPage {
         if (!configured || busy) return;
         busy = true;
         confirming = null;
-        status.setText(method.equals("displayApply") ? "Applying preset…"
+        status.setText(method.equals("workflowsRun") ? "Running workflow…"
+            : method.equals("displayApply") ? "Applying preset…"
             : action != null ? "Sending " + action.label + "…" : "Connecting…");
         clearActions();
         connection.call(method, payload, result -> {
@@ -119,7 +121,21 @@ final class EdgePcControls implements EdgeControlPage {
             }
             host = result.getString("deviceName", "PC");
             if (method.equals("pcRead")) device = result.getString("device");
-            if (entry == EdgeControlList.Entry.DISPLAY) {
+            if (entry == EdgeControlList.Entry.WORKFLOWS) {
+                String[] plans = result.getStringArray("plans");
+                status.setText(result.getString("outcome", host));
+                if (plans == null || plans.length == 0) status.setText("Create a workflow in Device tools.");
+                else for (String plan : plans) {
+                    String[] fields = plan.split(":", 3);
+                    if (fields.length != 3) continue;
+                    addButton(fields[2], () -> {
+                        Bundle args = new Bundle();
+                        args.putString("id", fields[0]);
+                        args.putString("revision", fields[1]);
+                        request("workflowsRun", args, null);
+                    });
+                }
+            } else if (entry == EdgeControlList.Entry.DISPLAY) {
                 String applied = payload.getString("preset");
                 status.setText(host);
                 for (DisplayPreset preset : DisplayPreset.values()) {

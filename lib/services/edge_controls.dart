@@ -12,6 +12,7 @@ import '../ssh/ssh_session.dart';
 import '../ssh/ssh_session_manager.dart';
 import 'ssh_biometric_secret.dart';
 import 'device_storage.dart';
+import 'infrastructure.dart';
 import 'known_host_storage.dart';
 import 'linux_desktop.dart';
 import 'plasma_desktop_resume.dart';
@@ -104,6 +105,8 @@ class _EdgeControlWorker {
       'pcUnlock' ||
       'textRead' ||
       'textApply' ||
+      'workflowsRead' ||
+      'workflowsRun' ||
       'displayRead' ||
       'displayApply' => true,
       _ => false,
@@ -268,6 +271,29 @@ class _EdgeControlWorker {
           case 'pcRead':
           case 'displayRead':
             return target;
+          case 'workflowsRead':
+          case 'workflowsRun':
+            final api = Infrastructure(device, session);
+            String? outcome;
+            if (call.method == 'workflowsRun') {
+              if (!await canUseSession()) return {'error': 'Controls closed.'};
+              final run = await api.query('workflowRun', {
+                'id': args['id'],
+                'revision': args['revision'],
+              });
+              outcome = run['steps'].last['state'] == 'failed'
+                  ? 'Run failed'
+                  : 'Run finished';
+            }
+            final report = await api.query('workflows');
+            return {
+              ...target,
+              'outcome': outcome,
+              'plans': [
+                for (final plan in report['plans'])
+                  "${plan['id']}:${plan['revision']}:${plan['name']}",
+              ],
+            };
           case 'displayApply':
             final preset = args['preset'];
             if (!const {'gaming', 'work', 'watching'}.contains(preset)) {

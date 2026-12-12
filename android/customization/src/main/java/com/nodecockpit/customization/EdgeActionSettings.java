@@ -7,7 +7,7 @@ final class EdgeActionSettings {
     static final List<String> IDS=Arrays.asList("edit","windows","capture","clipboard","settings");
     final List<String> order;final Set<String> hidden;final boolean labels;final int iconSize,columns;
     static final List<String> DEFAULT_CONTROLS=Arrays.asList("bulb","power","text");
-    static final List<String> CONTROL_IDS=Arrays.asList("bulb","power","text","display","keyboard","administrator");
+    static final List<String> CONTROL_IDS=Arrays.asList("bulb","power","text","display","workflows","keyboard","administrator");
     final String bulbDevice, pcDevice, keyboardDevice, administratorDevice;
     final List<String> controls;
     EdgeActionSettings(String raw)throws JSONException {
@@ -30,7 +30,7 @@ final class EdgeActionSettings {
         if (!controls.contains(id)) return "";
         return switch (id) {
             case "bulb" -> bulbDevice;
-            case "power", "text", "display" -> pcDevice;
+            case "power", "text", "display", "workflows" -> pcDevice;
             case "keyboard" -> keyboardDevice;
             case "administrator" -> administratorDevice;
             default -> "";
@@ -40,7 +40,7 @@ final class EdgeActionSettings {
             throws JSONException {
         String hostKey=switch (control) {
             case "bulb" -> "bulbDevice";
-            case "power", "text", "display" -> "pcDevice";
+            case "power", "text", "display", "workflows" -> "pcDevice";
             case "keyboard" -> "keyboardDevice";
             case "administrator" -> "administratorDevice";
             default -> throw new IllegalArgumentException("Unknown panel control");

@@ -10,6 +10,7 @@ Use the bottom bar to switch between **Home**, **Devices**, and **Peripherals**.
 
 - SSH terminal, SFTP file transfers, saved commands, and remote desktop tools. For KDE keyboard access, Pi-assisted wake and display controls, see the [CachyOS desktop guide](docs/CACHYOS_DESKTOP.md).
 - [Infrastructure](docs/INFRASTRUCTURE.md) shows Linux system health, recorder history, processes and services. Pi workflows can wake a PC, connect, sign in and open its desktop.
+- [Workflows](docs/INFRASTRUCTURE.md#workflows) runs saved Linux diagnostics manually, on a schedule, or in response to flight recorder events.
 - [Firefox tabs](docs/FIREFOX_PRIVATE_TABS.md) manages encrypted backups of regular and private windows. Private window lists show tab counts only.
 - **Peripherals** reads and writes Redmi Buds 6 Active gestures with verification.
 - [Remote downloads](docs/REMOTE_DOWNLOADS.md) save URLs on a connected computer with persistent progress, pause/resume, and optional SHA-256 verification.

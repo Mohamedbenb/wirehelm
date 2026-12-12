@@ -114,12 +114,19 @@ class EdgeControlsProvider : ContentProvider() {
             "read", "power", "white", "color" -> "bulb"
             "pcRead", "pcPower" -> "power"
             "textRead", "textApply" -> "text"
+            "workflowsRead", "workflowsRun" -> "workflows"
             "displayRead", "displayApply" -> "display"
             "keyboardRead", "keyboardSend" -> "keyboard"
             else -> throw IllegalArgumentException("Unsupported control")
         }
         val arguments = when (method) {
-            "read", "pcRead", "textRead", "keyboardRead", "displayRead" -> emptyMap()
+            "read", "pcRead", "textRead", "keyboardRead", "displayRead", "workflowsRead" -> emptyMap()
+            "workflowsRun" -> {
+                val id = requireNotNull(bundle.getString("id")?.toLongOrNull())
+                val revision = requireNotNull(bundle.getString("revision")?.toLongOrNull())
+                require(id > 0 && revision > 0)
+                mapOf("id" to id, "revision" to revision)
+            }
             "displayApply" -> {
                 val preset = bundle.getString("preset")
                 require(preset in setOf("gaming", "work", "watching") && preset != null)
@@ -378,6 +385,11 @@ class EdgeControlsProvider : ContentProvider() {
         if (control != "bulb" && state["ready"] == true) return Bundle().apply {
             putBoolean("ready", true)
             putString("deviceName", (state["deviceName"] as? String)?.take(80))
+            if (control == "workflows") {
+                val plans = (state["plans"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+                putStringArray("plans", plans.take(20).map { it.take(100) }.toTypedArray())
+                (state["outcome"] as? String)?.let { putString("outcome", it.take(60)) }
+            }
             val size = state["size"] as? Double
             if (size != null && size.isFinite() && size > 0) putDouble("size", size)
             putBoolean("sizesMatch", state["sizesMatch"] == true)

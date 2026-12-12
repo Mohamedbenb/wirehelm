@@ -550,7 +550,7 @@ private final android.graphics.Paint paint=new android.graphics.Paint(android.gr
         controlDetail=switch (entry) {
             case BULB -> new EdgeBulbControls(context,main,configured);
             case KEYBOARD -> new EdgeKeyboardControls(context,main,configured);
-            case POWER, TEXT, DISPLAY -> new EdgePcControls(context,main,entry,configured,this::closeImmediately);
+            case POWER, TEXT, DISPLAY, WORKFLOWS -> new EdgePcControls(context,main,entry,configured,this::closeImmediately);
             case ADMINISTRATOR -> throw new AssertionError("Immediate action");
         };
         displayControlsPage(controlDetail.view());

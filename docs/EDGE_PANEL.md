@@ -10,6 +10,8 @@ In **Edit**, the panel shows the number of shortcuts used out of 12. Each app in
 
 ## Controls page
 
+For **Workflows**, open **Devices → CachyOS PC → Tools → Workflows**, enable **Show in Edge panel**, then open **Edge panel → Controls → Workflows**. Tap a name to run the saved version. Refresh if the workflow has changed. The device’s Workflows screen shows step results.
+
 For **Display presets**, open the CachyOS device’s **Display configuration** and enable **Show in Edge panel**. Then open **Edge panel → Controls → Display presets** and tap **Gaming**, **Work**, or **Watching**. The picker applies the selected preset, including any settings saved for it on that PC.
 
 Open the Edge panel and tap **Controls** above the shortcuts. Tap a row to open its controls in place. Back returns to the list, then to shortcuts. Use **Show in Edge panel** on the Wirehelm Smart bulb, Remote keyboard, Plasma text size, or Power controls page to change its visibility. Enabling a control uses the current device if no host has been selected. You can also edit the list in **Settings → Controls list** in the panel. Smart bulb, PC power, and PC text size are enabled by default. Remote keyboard is optional.

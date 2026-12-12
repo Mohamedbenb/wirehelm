@@ -310,7 +310,7 @@ class _EdgeActionsScreenState extends State<EdgeActionsScreen> {
         controlHost(
           title: 'PC on the Controls page',
           prompt: 'PC host',
-          hint: 'Choose the CachyOS PC for power, text size, and display presets.',
+          hint: 'Choose the CachyOS PC for power, text size, display presets, and workflows.',
           empty: 'Add a CachyOS device first.',
           selected: pcDevice,
           devices: savedDevices.where(isEdgePcHost).toList(),
