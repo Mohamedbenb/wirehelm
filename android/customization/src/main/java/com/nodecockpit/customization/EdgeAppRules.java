@@ -47,6 +47,28 @@ final class EdgeAppRules {
         return updated;
     }
 
+    static java.util.Set<String> exclusions(String raw) {
+        if (raw.isEmpty()) return Collections.emptySet();
+        if (raw.length() > 64 * 256) throw new IllegalArgumentException("Edge panel exclusions are too large");
+        String[] packages = raw.split(",", -1);
+        if (packages.length > 64) throw new IllegalArgumentException("Use up to 64 Edge panel exclusions");
+        HashSet<String> result = new HashSet<>();
+        for (String pkg : packages) {
+            if (!validPackage(pkg) || !result.add(pkg)) {
+                throw new IllegalArgumentException("Invalid Edge panel exclusion");
+            }
+        }
+        return Collections.unmodifiableSet(result);
+    }
+
+    static java.util.Set<String> safeExclusions(String raw) {
+        try {
+            return exclusions(raw);
+        } catch (IllegalArgumentException invalid) {
+            return Collections.emptySet();
+        }
+    }
+
     private static boolean validPackage(String pkg) {
         return pkg.length() <= 255 && pkg.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+");
     }

@@ -7,24 +7,28 @@ import 'package:flutter/foundation.dart';
 enum TransferState { queued, running, completed, cancelled, failed }
 
 class FileTransfer extends ChangeNotifier {
-  FileTransfer(this.name, this.run);
+  FileTransfer(this.name, this.run, {this.discardPartial});
   final String name;
   final Future<void> Function(FileTransfer transfer) run;
+  final Future<void> Function()? discardPartial;
   TransferState state = TransferState.queued;
   int bytes = 0;
   int? total;
   String? error;
   bool cancelled = false;
+  bool verifying = false;
+  int resumeOffset = 0;
   final clock = Stopwatch();
   double get bytesPerSecond => clock.elapsedMilliseconds == 0
       ? 0
-      : bytes * 1000 / clock.elapsedMilliseconds;
+      : (bytes - resumeOffset) * 1000 / clock.elapsedMilliseconds;
   void progress(int count) {
     bytes = count;
     notifyListeners();
   }
 
   void cancel() {
+    if (verifying) return;
     cancelled = true;
     notifyListeners();
   }
@@ -58,6 +62,7 @@ class FileTransferQueue extends ChangeNotifier {
     transfer.cancelled = false;
     transfer.error = null;
     transfer.bytes = 0;
+    transfer.resumeOffset = 0;
     transfer.state = TransferState.queued;
     unawaited(_drain());
   }

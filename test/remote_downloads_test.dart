@@ -119,6 +119,7 @@ class _UnixSession extends _PowerShellSession {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('download URLs reject alternate protocols and embedded credentials', () {
     expect(
       RemoteDownloads.validateUrl('https://example.test/file.zip?token=abc'),
@@ -159,6 +160,9 @@ void main() {
       );
       final preparation = await api.ota('list');
       expect(preparation['jobs'], isEmpty);
+      if (!Platform.isWindows) {
+        expect(preparation['defaultSetup'], '${temp.path}/avbroot-pixel10');
+      }
       expect(
         File('${temp.path}/.wirehelm/remote-downloads/ota-worker-1.py')
             .existsSync(),

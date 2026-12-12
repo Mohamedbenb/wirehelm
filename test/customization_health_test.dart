@@ -108,7 +108,8 @@ void main() {
       const MaterialApp(home: LocalCustomizationScreen()),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Setup assistant'));
+    await tester.scrollUntilVisible(find.text('Setup assistant'), 250);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Setup assistant'));
     await tester.pumpAndSettle();
     expect(find.text('2. Enable Wirehelm'), findsOneWidget);

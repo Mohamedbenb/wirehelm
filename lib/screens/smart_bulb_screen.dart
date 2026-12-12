@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/smart_bulb.dart';
 import '../widgets/edge_panel_control_toggle.dart';
+import '../widgets/password_field.dart';
 
 class SmartBulbScreen extends StatefulWidget {
   const SmartBulbScreen({super.key, required this.bulb});
@@ -437,12 +438,9 @@ class _BulbConnectionDialogState extends State<_BulbConnectionDialog> {
               labelText: 'Smart Life Virtual ID',
             ),
           ),
-          TextField(
+          PasswordField(
             controller: _key,
             enabled: !_busy,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
             decoration: InputDecoration(
               labelText: 'Tuya local key',
               helperText: widget.current == null

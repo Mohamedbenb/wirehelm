@@ -8,6 +8,7 @@ public final class CustomizationApplication extends android.app.Application {
         // The optional battery observer is independent of Flutter, remote tools,
         // Xposed management and root-safety refresh work in the main process.
         if(process.endsWith(":battery")||process.endsWith(":clipboard"))return;
+        PhotosSourcesControl.grantAccess(this);
         LocalCustomization.initialize(this);
     }
 }

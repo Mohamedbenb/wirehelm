@@ -304,6 +304,106 @@ class _EdgePanelScreenState extends State<EdgePanelScreen> {
     }
   }
 
+  Set<String> _excludedApps() =>
+      (widget.config['edgePanelExcludedApps'] as String? ?? '')
+          .split(',')
+          .where((package) => package.isNotEmpty)
+          .toSet();
+
+  Future<void> _pickExcludedApps() async {
+    try {
+      final response = await LocalCustomization.call('launcherApps');
+      if (!mounted) return;
+      final selected = _excludedApps();
+      final apps = <String, String>{
+        for (final app in response['apps'] as List)
+          app['package'] as String: app['label'] as String,
+      };
+      for (final package in selected) {
+        apps.putIfAbsent(package, () => package);
+      }
+      var query = '';
+      final result = await showDialog<Set<String>>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, update) {
+            final visible = apps.entries
+                .where(
+                  (app) =>
+                      app.value.toLowerCase().contains(query) ||
+                      app.key.toLowerCase().contains(query),
+                )
+                .toList();
+            return AlertDialog(
+              title: const Text('Hide in selected apps'),
+              content: SizedBox(
+                width: 360,
+                height: 360,
+                child: Column(
+                  children: [
+                    TextField(
+                      decoration: const InputDecoration(
+                        labelText: 'Search apps',
+                        prefixIcon: Icon(Icons.search),
+                      ),
+                      onChanged: (value) =>
+                          update(() => query = value.trim().toLowerCase()),
+                    ),
+                    Expanded(
+                      child: visible.isEmpty
+                          ? const Center(child: Text('No matching apps'))
+                          : ListView.builder(
+                              itemCount: visible.length,
+                              itemBuilder: (context, index) {
+                                final app = visible[index];
+                                final checked = selected.contains(app.key);
+                                return CheckboxListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(app.value),
+                                  value: checked,
+                                  onChanged: !checked && selected.length >= 64
+                                      ? null
+                                      : (value) {
+                                          update(() {
+                                            if (value == true) {
+                                              selected.add(app.key);
+                                            } else {
+                                              selected.remove(app.key);
+                                            }
+                                          });
+                                        },
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, selected),
+                  child: const Text('Save'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      if (result != null && mounted) {
+        await widget.onApply(
+          'edgePanelExcludedApps',
+          (result.toList()..sort()).join(','),
+        );
+      }
+    } catch (error) {
+      if (mounted) widget.onError(error);
+    }
+  }
+
   Widget _edgeSlider({
     required String title,
     required String keyName,
@@ -362,6 +462,27 @@ class _EdgePanelScreenState extends State<EdgePanelScreen> {
                 : 'This Android build is not validated; SystemUI features remain blocked.',
           ),
         ),
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Hide in games'),
+        subtitle: const Text('Remove the handle while a game is open'),
+        value: config['edgePanelHideGames'] == true,
+        onChanged: widget.busy
+            ? null
+            : (value) => widget.onApply('edgePanelHideGames', value),
+      ),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.hide_source),
+        title: const Text('Hide in selected apps'),
+        subtitle: Text(
+          _excludedApps().isEmpty
+              ? 'For apps that block overlays'
+              : '${_excludedApps().length} selected',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: widget.busy ? null : _pickExcludedApps,
+      ),
       const Divider(height: 30),
       const SizedBox(height: 10),
       const SizedBox(height: 8),

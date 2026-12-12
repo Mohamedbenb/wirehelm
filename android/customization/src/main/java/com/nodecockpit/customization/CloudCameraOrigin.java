@@ -3,9 +3,8 @@ package com.nodecockpit.customization;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
-/** Camera metadata verified in the remote media payload of Photos build 52617560. */
+/** Camera metadata in the Photos remote media payload. */
 final class CloudCameraOrigin {
-    static final int PHOTOS_VERSION_CODE = 52617560;
     static final int MAX_PAYLOAD_BYTES = 1024 * 1024;
     private static final int[] CAMERA_FIELDS = {5, 2, 1, 9, 5};
 

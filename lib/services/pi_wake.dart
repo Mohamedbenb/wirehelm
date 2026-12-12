@@ -64,7 +64,7 @@ if [ \$? -eq 0 ]; then printf '__NC_PC_READY__'; fi''';
 }
 
 Future<bool> wakePcViaPi({
-  required Device pi,
+  required LinuxHealthReport report,
   required Device peer,
   required SshSession session,
   required String mac,
@@ -72,12 +72,6 @@ Future<bool> wakePcViaPi({
   required void Function(String) onStatus,
   Duration waitLimit = const Duration(seconds: 60),
 }) async {
-  onStatus('Checking the Pi’s current LAN route…');
-  final report = await fetchLinuxHealth(
-    device: pi,
-    session: session,
-    peer: peer,
-  );
   if (cancelled()) return false;
   if (report.value('pc_ssh') == 'reachable') {
     onStatus('The PC’s SSH port is already reachable from the Pi.');

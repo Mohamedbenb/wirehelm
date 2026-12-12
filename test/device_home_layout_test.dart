@@ -185,11 +185,12 @@ void main() {
         findsOneWidget,
       );
       await tester.scrollUntilVisible(
-        find.text('Plasma text size'),
+        find.text('Display configuration'),
         120,
         scrollable: tabScroll('controls'),
       );
       expect(find.text('Display configuration'), findsOneWidget);
+      expect(find.text('Plasma text size'), findsNothing);
       await tester.scrollUntilVisible(
         find.text('Smart bulb'),
         120,

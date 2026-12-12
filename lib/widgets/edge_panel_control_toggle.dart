@@ -9,6 +9,7 @@ enum EdgePanelControl {
   bulb('bulb', 'Smart bulb', 'bulbDevice'),
   power('power', 'PC power', 'pcDevice'),
   textSize('text', 'PC text size', 'pcDevice'),
+  displayPresets('display', 'Display presets', 'pcDevice'),
   keyboard('keyboard', 'Remote keyboard', 'keyboardDevice'),
   administrator(
     'administrator',

@@ -2,15 +2,19 @@ import '../services/model_jobs.dart';
 import 'model_jobs_screen.dart';
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/device.dart';
 import '../services/local_model_chat.dart';
+import '../services/open_code.dart';
+import '../services/upload_store.dart';
 import 'terminal_screen.dart';
 import '../ssh/ssh_session.dart';
 
@@ -64,6 +68,7 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
   bool ready = false;
   bool agentMode = false;
   bool changingMemory = false;
+  bool _insertingFile = false;
   late final jobs = ModelJobs(widget.session, widget.deviceId);
   Future<void> changeMemory(String op) async {
     if (changingMemory) return;
@@ -134,6 +139,56 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
     super.dispose();
   }
 
+  Future<void> _insertTextFile() async {
+    if (_insertingFile || chat.busy) return;
+    setState(() => _insertingFile = true);
+    String? error;
+    try {
+      final file = await UploadStore.pick();
+      if (!mounted || file == null) return;
+      final bytes = await UploadStore.readTextFile(file['uri'] as String);
+      if (!mounted) return;
+      if (bytes == null) throw StateError('Could not read file');
+      final content = utf8.decode(bytes);
+      if (RegExp(r'[\x00-\x08\x0e-\x1f]').hasMatch(content)) {
+        throw const FormatException();
+      }
+      if (content.trim().isEmpty) {
+        error = 'The selected file is empty.';
+      } else {
+        final name = (file['name'] as String? ?? 'Text file').replaceAll(
+          RegExp(r'[\x00-\x1f\x7f]'),
+          ' ',
+        );
+        final draft = [
+          if (_draft.text.isNotEmpty) _draft.text,
+          'File: $name\n$content',
+        ].join('\n\n');
+        chat.draft = draft;
+        _draft.value = TextEditingValue(
+          text: draft,
+          selection: TextSelection.collapsed(offset: draft.length),
+        );
+      }
+    } on FormatException {
+      error = 'Choose a plain-text file encoded as UTF-8.';
+    } on PlatformException catch (exception) {
+      error = exception.code == 'TEXT_FILE_TOO_LARGE'
+          ? 'Choose a text file of 32 KiB or smaller.'
+          : 'Could not read the selected file.';
+    } catch (_) {
+      error = 'Could not read the selected file.';
+    } finally {
+      if (mounted) {
+        setState(() => _insertingFile = false);
+        if (error != null) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(error)));
+        }
+      }
+    }
+  }
+
   Future<void> _send() async {
     final prompt = _draft.text.trim();
     if (!agentMode) {
@@ -155,6 +210,36 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
             chat.draft = '';
             _draft.clear();
           },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openCode() async {
+    final device = widget.device;
+    if (device == null || !_connected) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted || !_connected) return;
+    final key = 'openCode.directory.${device.id}';
+    final directory = await showDialog<String>(
+      context: context,
+      builder: (_) => _OpenCodeProjectDialog(
+        initialDirectory: prefs.getString(key) ?? '~/Projects/Wirehelm',
+      ),
+    );
+    if (!mounted || !_connected || directory == null) return;
+    await prefs.setString(key, directory);
+    if (!mounted || !_connected) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TerminalScreen(
+          device: device,
+          session: widget.session,
+          remoteProgram: (
+            title: 'OpenCode',
+            command: openCodeCommand(directory),
+          ),
         ),
       ),
     );
@@ -240,6 +325,34 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
           semanticsLabel: 'Local model on ${widget.deviceName}',
         ),
         actions: [
+          if (!agentMode)
+            ListenableBuilder(
+              listenable: widget.session,
+              builder: (context, _) => PopupMenuButton<bool>(
+                tooltip: 'Chat compaction',
+                enabled: ready && !busy && !_insertingFile,
+                icon: const Icon(Icons.compress),
+                onSelected: (auto) async {
+                  if (auto) {
+                    await chat.setAutoCompact(!chat.autoCompact);
+                  } else {
+                    await chat.compact(widget.session);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: false,
+                    enabled: _connected && chat.canCompact,
+                    child: const Text('Compact now'),
+                  ),
+                  CheckedPopupMenuItem(
+                    value: true,
+                    checked: chat.autoCompact,
+                    child: const Text('Auto-compact'),
+                  ),
+                ],
+              ),
+            ),
           IconButton(
             tooltip: 'Agent jobs',
             onPressed: !ready || !_connected
@@ -261,6 +374,7 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
             tooltip: 'New chat',
             onPressed:
                 ready &&
+                    !_insertingFile &&
                     (busy ||
                         chat.messages.isNotEmpty ||
                         chat.draft.isNotEmpty ||
@@ -274,6 +388,14 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            if (widget.device != null && !widget.fromTerminal)
+              ListTile(
+                leading: const Icon(Icons.terminal),
+                title: const Text('OpenCode'),
+                subtitle: const Text('Open a coding session on this PC'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _connected ? _openCode : null,
+              ),
             FutureBuilder<ModelInventory>(
               future: inventory,
               builder: (context, snapshot) {
@@ -458,10 +580,19 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
                   ],
                   if (chat.reply.isNotEmpty)
                     _message('assistant', chat.reply.toString()),
+                  if (chat.compactedMessages > 0)
+                    Text(
+                      'Earlier messages summarized for the model.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
                   if (busy && chat.reply.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Text('Waiting for Ollama…'),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Text(
+                        chat.compacting
+                            ? 'Compacting chat context…'
+                            : 'Waiting for Ollama…',
+                      ),
                     ),
                 ],
               ),
@@ -495,6 +626,18 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
+                    IconButton(
+                      tooltip: 'Insert text file',
+                      onPressed: ready && !busy && !_insertingFile
+                          ? _insertTextFile
+                          : null,
+                      icon: _insertingFile
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.attach_file),
+                    ),
                     Expanded(
                       child: TextField(
                         controller: _draft,
@@ -517,10 +660,14 @@ class _LocalModelScreenState extends State<LocalModelScreen> {
                     ),
                     const SizedBox(width: 8),
                     IconButton.filled(
-                      tooltip: busy ? 'Stop reply' : 'Send message',
+                      tooltip: chat.compacting
+                          ? 'Stop compaction'
+                          : busy
+                          ? 'Stop reply'
+                          : 'Send message',
                       onPressed: busy
                           ? chat.stop
-                          : _connected && ready
+                          : _connected && ready && !_insertingFile
                           ? _send
                           : null,
                       icon: Icon(busy ? Icons.stop : Icons.send_outlined),
@@ -583,4 +730,60 @@ class _CodeBlock extends MarkdownElementBuilder {
       ],
     );
   }
+}
+
+class _OpenCodeProjectDialog extends StatefulWidget {
+  const _OpenCodeProjectDialog({required this.initialDirectory});
+
+  final String initialDirectory;
+
+  @override
+  State<_OpenCodeProjectDialog> createState() => _OpenCodeProjectDialogState();
+}
+
+class _OpenCodeProjectDialogState extends State<_OpenCodeProjectDialog> {
+  final _form = GlobalKey<FormState>();
+  late final _directory = TextEditingController(text: widget.initialDirectory);
+
+  @override
+  void dispose() {
+    _directory.dispose();
+    super.dispose();
+  }
+
+  void _open() {
+    if (_form.currentState!.validate()) {
+      Navigator.pop(context, _directory.text.trim());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('OpenCode project'),
+    scrollable: true,
+    content: Form(
+      key: _form,
+      child: TextFormField(
+        autofocus: true,
+        controller: _directory,
+        autocorrect: false,
+        enableSuggestions: false,
+        textInputAction: TextInputAction.done,
+        decoration: const InputDecoration(
+          labelText: 'Project folder on the PC',
+        ),
+        validator: (value) => validOpenCodeDirectory(value?.trim() ?? '')
+            ? null
+            : 'Enter an absolute path or a path starting with ~/.',
+        onFieldSubmitted: (_) => _open(),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _open, child: const Text('Open')),
+    ],
+  );
 }

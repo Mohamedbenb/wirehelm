@@ -114,6 +114,85 @@ Future<SshSession> connectClipboardPc(
   return session;
 }
 
+/// Read the desktop's existing Klipper history over the verified SSH session.
+Future<Map<String, dynamic>> readPcClipboardHistory(
+  Device device,
+  SshSession session, {
+  String? entryId,
+}) async {
+  final client = session.client;
+  final identity = session.hostKeyIdentity;
+  bool sameConnection() =>
+      identical(client, session.client) &&
+      identity == session.hostKeyIdentity &&
+      clipboardPcConnected(device, session);
+  if (!sameConnection()) return {'status': 'disconnected'};
+  if (entryId != null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(entryId)) {
+    return {'status': 'changed'};
+  }
+  const script = r'''
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+exec python3 - "$1" <<'WIREHELM_CLIPBOARD'
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+def logind(*args):
+    result = subprocess.run(["loginctl", *args], capture_output=True,
+                            text=True, timeout=2, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+def snapshot():
+    graphical = logind("show-user", str(os.getuid()), "-p", "Display", "--value")
+    if not graphical or logind("show-session", graphical, "-p", "LockedHint", "--value") != "no":
+        return {"status": "locked"}
+
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    (history,) = bus.call_sync(
+        "org.kde.klipper", "/klipper", "org.kde.klipper.klipper",
+        "getClipboardHistoryMenu", None, GLib.VariantType.new("(as)"),
+        Gio.DBusCallFlags.NO_AUTO_START, 3500, None,
+    ).unpack()
+    if logind("show-session", graphical, "-p", "LockedHint", "--value") != "no":
+        return {"status": "locked"}
+
+    requested = sys.argv[1]
+    entries = []
+    for text in history:
+        data = text.encode("utf-8")
+        key = hashlib.sha256(data).hexdigest()
+        image = re.fullmatch(r"▨ \d+\s*[x×]\s*\d+", text) is not None
+        kind = "image" if image else "text" if text else "other"
+        if requested:
+            if key != requested:
+                continue
+            if kind != "text":
+                return {"status": "unsupported"}
+            if len(data) > 64 * 1024:
+                return {"status": "too_large"}
+            return {"text": text}
+        entries.append({"id": key, "preview": text[:320], "kind": kind})
+    return {"status": "changed"} if requested else {"entries": entries}
+
+try:
+    reply = snapshot()
+except Exception:
+    reply = {"status": "unavailable"}
+print(json.dumps(reply))
+WIREHELM_CLIPBOARD
+''';
+  final response = await session.run(
+    'sh -c ${desktopShellQuote(script)} wirehelm ${desktopShellQuote(entryId ?? '')}',
+    timeout: const Duration(seconds: 12),
+  );
+  if (!sameConnection()) return {'status': 'disconnected'};
+  return Map<String, dynamic>.from(jsonDecode(utf8.decode(response)) as Map);
+}
+
 bool validClipboardRoot(String root, String id, bool windows) {
   if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ||
       root.contains(RegExp(r'[\r\n\x00]'))) {

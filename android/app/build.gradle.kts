@@ -4,6 +4,7 @@ plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+    id("com.chaquo.python")
 }
 
 android {
@@ -36,6 +37,10 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    sourceSets["main"].jniLibs.srcDir(rootProject.projectDir.resolve("../build/ota-android/jniLibs"))
+    packaging.jniLibs.useLegacyPackaging = true
+    packaging.jniLibs.keepDebugSymbols += "**/libwirehelm_ota_*.so"
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -44,6 +49,14 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        pyc { src = false; stdlib = false }
+    }
+    sourceSets["main"].srcDir(rootProject.projectDir.resolve("../assets/ota"))
 }
 
 kotlin {

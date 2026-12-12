@@ -261,6 +261,18 @@ void main() {
     expect(field.enableIMEPersonalizedLearning, isFalse);
     expect(find.text('Set biometric password'), findsNothing);
     await tester.enterText(find.byType(TextField), 'Example+9');
+    await tester.tap(find.byTooltip('Show password'));
+    await tester.pump();
+    final visibleField = tester.widget<TextField>(find.byType(TextField));
+    expect(visibleField.obscureText, isFalse);
+    expect(visibleField.controller!.text, 'Example+9');
+    expect(visibleField.enableIMEPersonalizedLearning, isFalse);
+    await tester.tap(find.byTooltip('Hide password'));
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).obscureText,
+      isTrue,
+    );
     session.client.administratorPromptFocused = false;
     await tester.testTextInput.receiveAction(TextInputAction.done);
     for (var i = 0; i < 30 && session.client.inputs.length < 2; i++) {

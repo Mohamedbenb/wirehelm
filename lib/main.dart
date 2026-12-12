@@ -6,7 +6,7 @@ import 'dart:async';
 
 import 'transport/tsnet_client.dart';
 
-import 'screens/local_customization_screen.dart';
+import 'screens/wirehelm_home.dart';
 import 'services/app_settings.dart';
 import 'services/edge_controls.dart';
 import 'services/app_shortcut_navigation.dart';
@@ -151,7 +151,7 @@ class RemoteControlApp extends StatelessWidget {
             clipboardShelfRoute: (_) => const ClipboardShelfScreen(),
             edgeActionsRoute: (_) => const EdgeActionsScreen(),
           },
-          home: const LocalCustomizationScreen(),
+          home: const WirehelmHome(),
         );
       },
     );

@@ -52,7 +52,10 @@ class LocalModelRequest {
     }
   }
 
-  Stream<String> reply(List<({String role, String content})> messages) async* {
+  Stream<String> reply(
+    List<({String role, String content})> messages, {
+    bool summarize = false,
+  }) async* {
     try {
       final channel = await _open().timeout(const Duration(seconds: 15));
       // Drain diagnostics immediately, even when the user stops mid-stream.
@@ -79,8 +82,12 @@ class LocalModelRequest {
                     {'role': m.role, 'content': m.content},
                 ],
                 'stream': true,
+                if (summarize) 'think': false,
                 'keep_alive': int.tryParse(keep) ?? keep,
-                'options': {'num_ctx': budget},
+                'options': {
+                  'num_ctx': budget,
+                  if (summarize) 'num_predict': 768,
+                },
               }),
             ),
           ),
@@ -109,6 +116,9 @@ class LocalModelRequest {
           final delta = message is Map ? message['content'] : null;
           if (delta is String && delta.isNotEmpty) yield delta;
           if (event['done'] == true) {
+            if (summarize && event['done_reason'] == 'length') {
+              throw StateError('The context summary was cut short.');
+            }
             metrics = ModelMetrics.from(event, budget);
             return;
           }

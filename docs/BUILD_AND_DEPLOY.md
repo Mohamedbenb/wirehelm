@@ -29,6 +29,25 @@ From the project root:
 
 The script packages customization backend assets, builds an ARM64 release, verifies Xposed metadata, and publishes the downloader alias plus version sidecars. See [remote updates](REMOTE_UPDATES.md) for the phone workflow.
 
+## Linux deployment pipeline
+
+Run the pipeline after updating `pubspec.yaml` and `android/local.properties` together. Pass the checks that cover the change and a trusted APK from the previous signed release. For example:
+
+```sh
+python3 scripts/deploy_android.py \
+  --reference-apk build/artifacts/Wirehelm-1.41.0-build379.apk \
+  --analyze lib/screens/peripherals_screen.dart \
+  --native-test :app:testDebugUnitTest=com.example.remote_control.RedmiBudsProtocolTest \
+  --install --pixel-serial PIXEL_HARDWARE_SERIAL \
+  --remote-adb WIREHELM_HOST:PORT
+```
+
+Use Python 3.11 or later. The runner reuses the existing offline Gradle and Android setup. Set `--toolchain` for a different local installation. `--flutter-test`, `--native-test`, and `--python-test` select focused checks. Use `--package-customization` when root backend assets need regenerating. Use `--apk` to verify or deploy an existing signed artifact. Omit `--install` for a build and package check only.
+
+For deployment, it checks the hardware serial before trying local wireless ADB. If the local path is unavailable or installation cannot be confirmed, it can use the authorized Remote ADB endpoint. Remote ADB uploads and verifies 8 MiB parts before opening the Android installer. If the transfer is interrupted, rerun with the same signed APK to reuse parts that already match. The installer only runs after the assembled APK matches the host hash. If the relay drops during replacement, the runner reconnects and checks the installed build and hash. The staging directory is cleaned after verification succeeds. An installed APK with the same hash is left in place. A different APK with the same build number or a downgrade requires a version correction. The runner never clears app data. Use `--remote-only` to skip local wireless ADB when checking the relay directly.
+
+Each run prints a short result and saves `summary.json` and `commands.log` under `build/deploy/`. The summary records the test stages, artifact digest, attempted transports, and installation verification. `--hook-version` optionally checks the recorded hook version against the current SystemUI PID and boot with existing root access. A hook mismatch remains unverified until an authorized reload. The pipeline does not restart SystemUI, simulate phone input, publish the updater alias, or push to Git.
+
 ## Direct Gradle build
 
 ### CachyOS

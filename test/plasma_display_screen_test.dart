@@ -6,7 +6,7 @@ import 'package:remote_control/services/plasma_settings.dart';
 import 'package:remote_control/ssh/ssh_session.dart';
 
 class _Settings extends PlasmaSettings {
-  _Settings()
+  _Settings({this.multiple = false})
     : super(
         const Device(
           id: 'desktop',
@@ -22,16 +22,20 @@ class _Settings extends PlasmaSettings {
       );
 
   final requests = <Map<String, Object?>>[];
+  final bool multiple;
   double scale = 1.25;
 
   @override
   Future<Map<String, dynamic>> run(Map<String, Object?> request) async {
     requests.add(request);
     final action = request['action'];
+    if (action == 'text') {
+      return {'size': 10, 'family': 'Noto Sans', 'sizesMatch': true};
+    }
     if (action == 'apply') scale = (request['scale'] as num).toDouble();
     if (action == 'restore') scale = 1.25;
     return {
-      if (action == 'apply') ...{
+      if (action == 'apply' || action == 'layout') ...{
         'restoreToken': 'test-token',
         'restoreMs': 15000,
       },
@@ -53,21 +57,74 @@ class _Settings extends PlasmaSettings {
             },
           ],
         },
+        if (multiple)
+          {
+            'id': 3,
+            'name': 'DP-1',
+            'enabled': false,
+            'priority': 0,
+            'scale': 1.25,
+            'rotation': 1,
+            'pos': {'x': 0, 'y': 0},
+            'modes': [],
+          },
       ],
     };
   }
 }
 
 void main() {
+  testWidgets('quick layout chooses both displays and a direction', (
+    tester,
+  ) async {
+    final settings = _Settings(multiple: true);
+    addTearDown(settings.session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: PlasmaDisplayScreen(settings: settings)),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Extend'), 140);
+    expect(find.text('Extend'), findsOneWidget);
+    expect(find.text('DP-1 · Disabled'), findsOneWidget);
+    expect(find.text('Resolution and refresh rate'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Right'), 140);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Right'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Above').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Apply layout'), 140);
+    await tester.tap(find.text('Apply layout').hitTestable());
+    await tester.pumpAndSettle();
+    expect(settings.requests.last, {
+      'action': 'layout',
+      'layout': 'extend',
+      'primary': {'name': 'HDMI-A-3', 'id': 2},
+      'target': {'name': 'DP-1', 'id': 3},
+      'side': 'above',
+    });
+    expect(find.text('Restore previous settings'), findsOneWidget);
+  });
+
   Future<_Settings> applyScale(WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final settings = _Settings();
     addTearDown(settings.session.dispose);
     await tester.pumpWidget(
       MaterialApp(home: PlasmaDisplayScreen(settings: settings)),
     );
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('125%'), 140);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('125%'));
     await tester.pumpAndSettle();
+    final scaleMenu = find.byType(Scrollable).last;
+    await tester.scrollUntilVisible(
+      find.text('150%').hitTestable(),
+      80,
+      scrollable: scaleMenu,
+    );
     await tester.tap(find.text('150%').hitTestable());
     await tester.pumpAndSettle();
     final apply = find.text('Apply display changes');
@@ -83,6 +140,20 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     return settings;
   }
+
+  testWidgets('Display configuration opens Plasma text size', (tester) async {
+    final settings = _Settings();
+    addTearDown(settings.session.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: PlasmaDisplayScreen(settings: settings)),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Plasma text size'), 140);
+    await tester.tap(find.text('Plasma text size').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('Apply text size'), findsOneWidget);
+    expect(settings.requests.last, {'action': 'text'});
+  });
 
   testWidgets(
     'applying is immediate and Restore returns the previous settings',

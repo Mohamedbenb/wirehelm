@@ -7,6 +7,8 @@ final class IndicatorSettings {
     final boolean enabled, showUpload, showArrows, hideIdle, bits, stacked, right, edgePanelEnabled;
     final String edgePanelApps, edgePanelSide, edgePanelFolderNames;
     final Map<String, String> edgePanelAppRules;
+    final java.util.Set<String> edgePanelExcludedApps;
+    final boolean edgePanelHideGames;
     final String edgePanelActionsRaw;
     final EdgeActionSettings edgeActions;
     final int edgePanelTextTone;
@@ -47,6 +49,8 @@ final class IndicatorSettings {
         edgeHandleBlur=clamp(number(values,"edgeHandleBlur",48),0,100);
         edgePanelSide=text(values,"edgePanelSide","right");
         edgePanelApps=text(values,"edgePanelApps","");
+        edgePanelHideGames=flag(values,"edgePanelHideGames",false);
+        edgePanelExcludedApps=EdgeAppRules.safeExclusions(text(values,"edgePanelExcludedApps",""));
         edgePanelAppRules=EdgeAppRules.safe(text(values,"edgePanelAppRules",EdgeAppRules.EMPTY));
         edgePanelFolderNames=text(values,"edgePanelFolderNames","{}");
         edgePanelActionsRaw=text(values,"edgePanelActions",EdgeActionSettings.DEFAULT);edgeActions=EdgeActionSettings.safe(edgePanelActionsRaw);

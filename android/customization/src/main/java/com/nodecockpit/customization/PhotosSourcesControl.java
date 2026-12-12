@@ -1,6 +1,7 @@
 package com.nodecockpit.customization;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -9,6 +10,7 @@ import android.os.Bundle;
 import android.os.Build;
 import android.os.Process;
 import android.provider.Settings;
+import android.util.Log;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -33,6 +35,17 @@ public final class PhotosSourcesControl {
         return context.getSharedPreferences("photos_sources_control", Context.MODE_PRIVATE);
     }
 
+    static void grantAccess(Context context) {
+        if (packageInfo(context, PHOTOS) == null) return;
+        try {
+            // Android's URI grant also makes this provider visible to Photos.
+            context.grantUriPermission(PHOTOS, URI, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (IllegalArgumentException | SecurityException error) {
+            Log.w("WirehelmCloudCamera", "Could not grant Photos settings access ("
+                    + error.getClass().getSimpleName() + ")");
+        }
+    }
+
     static Bundle settings(Context context) {
         SharedPreferences preferences = prefs(context);
         Bundle settings = new Bundle();
@@ -44,6 +57,7 @@ public final class PhotosSourcesControl {
     }
 
     public static JSONObject status(Context context) throws JSONException {
+        grantAccess(context);
         Bundle settings = settings(context);
         JSONObject result = new JSONObject();
         for (String key : settings.keySet()) result.put(key, settings.get(key));
@@ -53,7 +67,7 @@ public final class PhotosSourcesControl {
         PackageInfo wirehelm = packageInfo(context, context.getPackageName());
         boolean current = isCurrent(p, photos, wirehelm, boot(context));
         result.put("photosVersion", photos == null ? "" : photos.versionName)
-                .put("supported", version == CloudCameraOrigin.PHOTOS_VERSION_CODE)
+                .put("supported", PhotosApi.forVersion(version) != null)
                 .put("scope", LocalCustomization.photosScope())
                 .put("reportedAt", current ? p.getLong("reportedAt", 0) : 0)
                 .put("backgroundReady", current && p.getBoolean("backgroundReady", false))
@@ -94,7 +108,7 @@ public final class PhotosSourcesControl {
     static synchronized void report(Context context, Bundle report) {
         PackageInfo photos = packageInfo(context, PHOTOS);
         PackageInfo wirehelm = packageInfo(context, context.getPackageName());
-        if (photos == null || wirehelm == null || versionCode(photos) != CloudCameraOrigin.PHOTOS_VERSION_CODE) return;
+        if (wirehelm == null || PhotosApi.forVersion(versionCode(photos)) == null) return;
         String state = report.getString("downloadState", "unknown");
         SharedPreferences p = prefs(context);
         int boot = boot(context);

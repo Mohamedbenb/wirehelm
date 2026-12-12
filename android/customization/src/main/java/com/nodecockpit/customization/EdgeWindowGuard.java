@@ -1,6 +1,9 @@
 package com.nodecockpit.customization;
 import android.app.ActivityManager;
 import android.content.*;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.util.LruCache;
 import android.os.*;
 import java.lang.reflect.*;
 import java.util.concurrent.Executor;
@@ -9,8 +12,25 @@ final class EdgeWindowGuard {
  private final Context context;private final Handler main;private final Executor background;private final Runnable changed;private final EdgeOverlayPolicy policy=new EdgeOverlayPolicy();
  private volatile boolean active;private boolean queued,again,lastBlocked;private int generation;private Object manager,listener;private Method unregister;private String source="pending",error="",lastForegroundPackage="",focusedPackage="";
  EdgeWindowGuard(Context c,Handler h,Executor executor,Runnable changed){context=c;main=h;background=executor;this.changed=changed;try{Object name=c.getPackageManager().getClass().getMethod("getPermissionControllerPackageName").invoke(c.getPackageManager());if(name instanceof String)policy.permissionPackage((String)name);}catch(Throwable ignored){}}
+ private final LruCache<String,Boolean> gameCategories=new LruCache<>(48);
+ void configure(java.util.Set<String> packages,boolean hideGames){
+  policy.exclusions(packages);
+  policy.games(hideGames?this::isGame:ignored->false);
+  lastBlocked=blocked();
+ }
+ @SuppressWarnings("deprecation")
+ private boolean isGame(String pkg){
+  Boolean cached=gameCategories.get(pkg);
+  if(cached!=null)return cached;
+  try{
+   ApplicationInfo info=context.getPackageManager().getApplicationInfo(pkg,0);
+   boolean game=info.category==ApplicationInfo.CATEGORY_GAME||(info.flags&ApplicationInfo.FLAG_IS_GAME)!=0;
+   gameCategories.put(pkg,game);
+   return game;
+  }catch(PackageManager.NameNotFoundException|SecurityException unavailable){return false;}
+ }
  boolean blocked(){return active&&policy.blocked();}
- void active(boolean on){if(active==on)return;active=on;generation++;lastForegroundPackage=focusedPackage="";policy.reset();lastBlocked=blocked();if(on){subscribe();refresh();}else{main.removeCallbacks(refreshTask);again=false;if(manager!=null&&unregister!=null)try{unregister.invoke(manager,listener);manager=listener=null;unregister=null;}catch(Throwable e){error="Task listener removal unavailable";}}}
+ void active(boolean on){if(active==on)return;active=on;gameCategories.evictAll();generation++;lastForegroundPackage=focusedPackage="";policy.reset();lastBlocked=blocked();if(on){subscribe();refresh();}else{main.removeCallbacks(refreshTask);again=false;if(manager!=null&&unregister!=null)try{unregister.invoke(manager,listener);manager=listener=null;unregister=null;}catch(Throwable e){error="Task listener removal unavailable";}}}
  String focusedPackage(){return active?focusedPackage:"";}
  void foreground(String pkg){if(!active||pkg==null||pkg.isEmpty()||pkg.equals(lastForegroundPackage))return;lastForegroundPackage=focusedPackage=pkg;generation++;policy.bar(pkg);publish();refresh();}
  void refresh(){if(!active)return;main.removeCallbacks(refreshTask);main.post(refreshTask);}

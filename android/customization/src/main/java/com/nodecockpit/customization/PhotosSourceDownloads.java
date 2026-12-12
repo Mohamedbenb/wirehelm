@@ -22,6 +22,7 @@ final class PhotosSourceDownloads {
     private final Context context;
     private final CloudCameraMedia media;
     private final SharedPreferences journal;
+    private final PhotosDownloadReceipts receipts;
 
     record Progress(int done, int skipped, int total, boolean stopped, String problem) {
         boolean finished() { return done + skipped == total; }
@@ -50,6 +51,21 @@ final class PhotosSourceDownloads {
         this.context = context;
         this.media = media;
         journal = context.getSharedPreferences("wirehelm_photos_downloads", Context.MODE_PRIVATE);
+        receipts = new PhotosDownloadReceipts(context);
+    }
+
+    List<CloudCameraIndex.Item> withoutSaved(int account, List<CloudCameraIndex.Item> items,
+                                            CancellationSignal signal) {
+        var saved = receipts.forAccount(account);
+        if (saved.isEmpty()) return items;
+        var resolver = context.getContentResolver();
+        List<CloudCameraIndex.Item> remaining = new ArrayList<>(items.size());
+        for (var item : items) {
+            signal.throwIfCanceled();
+            Uri uri = saved.get(item.key());
+            if (uri == null || PhotosMediaFolders.pendingState(resolver, uri) != 0) remaining.add(item);
+        }
+        return remaining;
     }
 
     Job saved(int account) throws JSONException {
@@ -77,6 +93,7 @@ final class PhotosSourceDownloads {
             if (skipCurrent && job.next < job.keys.size()) {
                 int state = job.pending == null ? -1
                         : PhotosMediaFolders.pendingState(context.getContentResolver(), job.pending);
+                if (state == 0) recordPublished(account, job);
                 if (state == 1) discard(job);
                 advance(account, job, state != 0);
             }
@@ -105,12 +122,19 @@ final class PhotosSourceDownloads {
             int state = PhotosMediaFolders.pendingState(resolver, job.pending);
             if (state == 0) {
                 // Publication succeeded before a process restart or a failed journal update.
+                recordPublished(account, job);
                 advance(account, job, false);
                 return;
             }
             if (state < 0) job.pending = null;
         }
         String key = job.keys.get(job.next);
+        Uri saved = receipts.find(account, key);
+        if (saved != null && PhotosMediaFolders.pendingState(resolver, saved) == 0) {
+            discard(job);
+            advance(account, job, true);
+            return;
+        }
         CloudCameraIndex.Download item = CloudCameraIndex.download(
                 context.getDatabasePath("gphotos" + account + ".db"), key, signal);
         if (item == null || item.local()) {
@@ -124,6 +148,13 @@ final class PhotosSourceDownloads {
         }
         Uri original = media.originalUri(context, account, key, signal);
         if (original == null) throw new DownloadFailure("Photos did not provide an original for this item.");
+        Uri previous = PhotosMediaFolders.findPreviousCopy(context, job.folder, item, original, signal);
+        if (previous != null) {
+            receipts.record(account, key, previous);
+            discard(job);
+            advance(account, job, true);
+            return;
+        }
         if (job.pending == null) {
             job.pending = PhotosMediaFolders.reserve(resolver, job.folder, item);
             try {
@@ -133,16 +164,40 @@ final class PhotosSourceDownloads {
                 throw error;
             }
         }
-        try {
-            PhotosMediaFolders.transfer(resolver, original, job.pending, item.size(), signal);
-        } catch (IOException error) {
-            if (signal.isCanceled()) throw new OperationCanceledException();
-            throw new DownloadFailure("Photos could not supply the expected original file.", error);
-        }
+        transferOriginal(original, job.pending, item.size(), signal);
         signal.throwIfCanceled();
         PhotosMediaFolders.publish(resolver, job.pending, item.dateTaken());
+        recordPublished(account, job);
         Log.i(TAG, "Published verified " + (item.mime().startsWith("video/") ? "video" : "photo"));
         advance(account, job, false);
+    }
+
+    private void recordPublished(int account, Job job) {
+        receipts.record(account, job.keys.get(job.next), job.pending);
+    }
+
+    private void transferOriginal(Uri original, Uri target, long expectedBytes, CancellationSignal signal)
+            throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            signal.throwIfCanceled();
+            try {
+                PhotosMediaFolders.transfer(context.getContentResolver(), original, target, expectedBytes, signal);
+                return;
+            } catch (PhotosMediaFolders.TransferFailure error) {
+                signal.throwIfCanceled();
+                if (attempt == 0 && error.problem == PhotosMediaFolders.TransferProblem.SOURCE_UNAVAILABLE) continue;
+                Log.w(TAG, "Original transfer paused: " + error.problem);
+                String message = switch (error.problem) {
+                    case SOURCE_UNAVAILABLE ->
+                            "Google Photos could not open or finish reading the original. Resume to retry this item.";
+                    case SIZE_MISMATCH ->
+                            "The original ended at a different size than expected. The file was left unpublished.";
+                    case DESTINATION ->
+                            "Android could not write to the destination folder. Check free space before resuming.";
+                };
+                throw new DownloadFailure(message, error);
+            }
+        }
     }
 
     private void discard(Job job) {

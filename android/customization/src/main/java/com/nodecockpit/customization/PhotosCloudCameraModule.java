@@ -74,13 +74,14 @@ public final class PhotosCloudCameraModule extends XposedModule {
         checked = true;
         try {
             long version = context.getPackageManager().getPackageInfo(PHOTOS, 0).getLongVersionCode();
-            if (version != CloudCameraOrigin.PHOTOS_VERSION_CODE) {
+            PhotosApi api = PhotosApi.forVersion(version);
+            if (api == null) {
                 Log.i(TAG, "Unsupported Photos version " + version);
                 return;
             }
             ClassLoader loader = context.getClassLoader();
-            Class<?> fragment = Class.forName("xnx", false, loader);
-            PhotosBindings bindings = new PhotosBindings(loader, fragment, application);
+            Class<?> fragment = Class.forName(api.collectionsFragment(), false, loader);
+            PhotosBindings bindings = new PhotosBindings(loader, fragment, application, api);
             if (Build.VERSION.SDK_INT >= 34) bindDownloadJob(loader, bindings);
             application.registerActivityLifecycleCallbacks(new CollectionsObserver(bindings, fragment));
             Log.i(TAG, "Collections hook ready for Photos " + version);
@@ -301,7 +302,8 @@ public final class PhotosCloudCameraModule extends XposedModule {
                         var rules = new PhotosSourceRules.FilenameRules(
                                 config.messengerNames(), config.facebookNames(), config.whatsappNames());
                         List<CloudCameraIndex.Item> items = CloudCameraIndex.readSources(database, request, rules);
-                        activity.runOnUiThread(() -> results(request, account, items));
+                        var remaining = bindings.downloads.withoutSaved(account, items, request);
+                        activity.runOnUiThread(() -> results(request, account, remaining));
                     } catch (RuntimeException | LinkageError error) {
                         if (!request.isCanceled()) report("Sources index", error);
                         activity.runOnUiThread(() -> results(request, account, null));
@@ -320,7 +322,7 @@ public final class PhotosCloudCameraModule extends XposedModule {
                 if (request.isCanceled() || !isCurrent() || !bindings.enabled() || account != account()) return;
                 if (items == null) {
                     message("Sources could not read this account’s Photos index.");
-                } else if (items.isEmpty()) {
+                } else if (items.isEmpty() && savedDownload(account) == null) {
                     message("No cloud-only photos or videos are cached for this account.");
                 } else {
                     showSources(account, items);
@@ -553,8 +555,8 @@ public final class PhotosCloudCameraModule extends XposedModule {
             show(new AlertDialog.Builder(activity).setTitle("Choose device collection")
                     .setItems(names, (dialog, which) -> confirmDownload(account, name, items, ordered.get(which),
                             () -> showFolders(account, name, items, folders, back), back))
-                    .setPositiveButton("Create collection", (dialog, which) -> createFolder(account, name, items,
-                            camera, video, () -> showFolders(account, name, items, folders, back), back))
+                    .setPositiveButton("New folder", (dialog, which) -> createFolder(account, name, items,
+                            camera, video, ordered, () -> showFolders(account, name, items, folders, back), back))
                     .setNegativeButton("Back", (dialog, which) -> back.run()));
         }
 
@@ -565,21 +567,30 @@ public final class PhotosCloudCameraModule extends XposedModule {
         }
 
         private void createFolder(int account, String name, List<CloudCameraIndex.Item> items, boolean camera,
-                                  boolean video, Runnable back, Runnable done) {
+                                  boolean video, List<PhotosMediaFolders.Folder> folders, Runnable back, Runnable done) {
             if (!currentAccount(account)) return;
             EditText entry = new EditText(activity);
             entry.setSingleLine();
             entry.setText(PhotosMediaFolders.safeName(name));
-            AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("New device collection")
+            AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Device folder")
                     .setMessage("Folder name").setView(entry).setPositiveButton("Continue", null)
                     .setNegativeButton("Back", (unused, which) -> back.run()).show();
             track(dialog);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(unused -> {
                 if (!currentAccount(account)) return;
                 try {
-                    var folder = PhotosMediaFolders.create(entry.getText().toString(), camera, video);
+                    var requested = PhotosMediaFolders.create(entry.getText().toString(), camera, video);
+                    var existing = PhotosMediaFolders.matchingExisting(requested, folders);
                     dialog.dismiss();
-                    confirmDownload(account, name, items, folder, back, done);
+                    if (existing.size() > 1) {
+                        String[] paths = existing.stream().map(PhotosMediaFolders.Folder::detail).toArray(String[]::new);
+                        show(new AlertDialog.Builder(activity).setTitle("Choose an existing folder")
+                                .setItems(paths, (unusedDialog, which) ->
+                                        confirmDownload(account, name, items, existing.get(which), back, done))
+                                .setNegativeButton("Back", (unusedDialog, which) -> back.run()));
+                    } else {
+                        confirmDownload(account, name, items, existing.isEmpty() ? requested : existing.get(0), back, done);
+                    }
                 } catch (IllegalArgumentException error) {
                     entry.setError("Enter a folder name without path separators or special characters.");
                 }
@@ -692,7 +703,10 @@ public final class PhotosCloudCameraModule extends XposedModule {
                     .setTitle(progress.finished() ? "Download complete" : "Download paused")
                     .setMessage(job.folder.detail() + "\n" + counts
                             + (progress.problem() == null ? "" : "\n\n" + progress.problem()))
-                    .setNegativeButton("Back", (dialog, which) -> back.run());
+                    .setNegativeButton("Back", (dialog, which) -> {
+                        if (progress.done() > 0 || progress.skipped() > 0 || progress.finished()) load();
+                        else back.run();
+                    });
             if (!progress.finished()) {
                 result.setPositiveButton("Resume", (dialog, which) -> runDownload(account, job, false, back));
                 if (progress.problem() != null) {
@@ -726,17 +740,18 @@ public final class PhotosCloudCameraModule extends XposedModule {
         boolean backgroundReady;
         private long lastProgressReport;
 
-        PhotosBindings(ClassLoader loader, Class<?> fragment, Context context) throws ReflectiveOperationException {
+        PhotosBindings(ClassLoader loader, Class<?> fragment, Context context, PhotosApi api)
+                throws ReflectiveOperationException {
             this.context = context;
-            Class<?> collectionsModel = Class.forName("xsu", false, loader);
-            Class<?> accountService = Class.forName("cboe", false, loader);
-            accountProvider = fragment.getDeclaredMethod("bE");
+            Class<?> collectionsModel = Class.forName(api.collectionsModel(), false, loader);
+            Class<?> accountService = Class.forName(api.accountService(), false, loader);
+            accountProvider = fragment.getDeclaredMethod(api.accountProvider());
             accountProvider.setAccessible(true);
             accountId = accountService.getMethod("d");
-            viewModel = accessibleField(fragment, "f");
-            modelAccount = accessibleField(collectionsModel, "f");
-            topInset = accessibleField(fragment, "ao");
-            media = new CloudCameraMedia(loader);
+            viewModel = accessibleField(fragment, api.viewModel());
+            modelAccount = accessibleField(collectionsModel, api.modelAccount());
+            topInset = accessibleField(fragment, api.topInset());
+            media = new CloudCameraMedia(loader, api);
             downloads = new PhotosSourceDownloads(context, media);
             background = new PhotosDownloadJob(context, downloads, this::queueStatus);
         }

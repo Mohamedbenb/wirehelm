@@ -166,7 +166,9 @@ class WaylandKeyboard {
         throw StateError('The desktop connection changed.');
       }
       _channel!.stdin.add(utf8.encode('${jsonEncode(event)}\n'));
-      final response = await _read(const Duration(seconds: 30));
+      final response = await _read(
+        Duration(seconds: event.containsKey('administratorPassword') ? 90 : 30),
+      );
       if (response['ok'] != true) {
         throw StateError(
           response['error'] ?? 'The PC did not confirm the input.',

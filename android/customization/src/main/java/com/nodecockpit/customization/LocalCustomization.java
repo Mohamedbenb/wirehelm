@@ -142,6 +142,8 @@ public final class LocalCustomization {
             .put("edgePanelSide",p.getString("edgePanelSide","right")).put("edgePanelApps",p.getString("edgePanelApps",""))
             .put("edgePanelFolderNames",p.getString("edgePanelFolderNames","{}"))
             .put("edgePanelActions",p.getString("edgePanelActions",EdgeActionSettings.DEFAULT))
+            .put("edgePanelHideGames",p.getBoolean("edgePanelHideGames",false))
+            .put("edgePanelExcludedApps",p.getString("edgePanelExcludedApps",""))
             .put("edgePanelAppRules",p.getString("edgePanelAppRules",EdgeAppRules.EMPTY))
             .put("shadeGlassEnabled",false).put("lockGlassEnabled",false)
             .put("edgePanelNativeGlass",RetiredGlassSettings.edge(p.getString("edgePanelNativeGlass","{}"))).put("systemGlassStyle","{}")
@@ -159,6 +161,8 @@ public final class LocalCustomization {
         new NotificationUndoSettings(c.optString("notificationUndo",NotificationUndoSettings.DEFAULT));
         String edgeAppRules = c.has("edgePanelAppRules") ? c.getString("edgePanelAppRules") : EdgeAppRules.EMPTY;
         EdgeAppRules.parse(edgeAppRules);
+        String edgeExclusions=c.optString("edgePanelExcludedApps","");
+        EdgeAppRules.exclusions(edgeExclusions);
         new EdgeActionSettings(c.optString("edgePanelActions",EdgeActionSettings.DEFAULT));
         if(c.has("edgePanelTextDurationMs")&&(!(c.opt("edgePanelTextDurationMs") instanceof Number)||c.getDouble("edgePanelTextDurationMs")!=c.getInt("edgePanelTextDurationMs")||!TextAdaptationDuration.valid(c.getInt("edgePanelTextDurationMs"))))throw new IllegalArgumentException("Invalid panel text duration");
         if(c.has("edgePanelTextTone")&&(!(c.opt("edgePanelTextTone") instanceof Number)||c.getDouble("edgePanelTextTone")!=c.getInt("edgePanelTextTone")||!TextTone.valid(c.getInt("edgePanelTextTone"))))throw new IllegalArgumentException("Invalid panel text tone");
@@ -210,6 +214,8 @@ public final class LocalCustomization {
             .putString("edgePanelSide",c.optString("edgePanelSide","right")).putString("edgePanelApps",c.optString("edgePanelApps",""))
             .putString("edgePanelFolderNames",c.optString("edgePanelFolderNames","{}"))
             .putString("edgePanelActions",c.optString("edgePanelActions",EdgeActionSettings.DEFAULT))
+            .putBoolean("edgePanelHideGames",c.optBoolean("edgePanelHideGames",false))
+            .putString("edgePanelExcludedApps",edgeExclusions)
             .putString("edgePanelAppRules",edgeAppRules)
             .putBoolean("shadeGlassEnabled",c.optBoolean("shadeGlassEnabled",false)).putBoolean("lockGlassEnabled",c.optBoolean("lockGlassEnabled",false))
             .putString("edgePanelNativeGlass",c.optString("edgePanelNativeGlass","{}")).putString("systemGlassStyle","{}")
@@ -248,6 +254,8 @@ public final class LocalCustomization {
             .putString("edgePanelSide",c.getString("edgePanelSide")).putString("edgePanelApps",c.getString("edgePanelApps"))
             .putString("edgePanelFolderNames",c.getString("edgePanelFolderNames"))
             .putString("edgePanelActions",c.optString("edgePanelActions",EdgeActionSettings.DEFAULT))
+            .putBoolean("edgePanelHideGames",c.optBoolean("edgePanelHideGames",false))
+            .putString("edgePanelExcludedApps",c.optString("edgePanelExcludedApps",""))
             .putString("edgePanelAppRules",c.getString("edgePanelAppRules"))
             .putBoolean("shadeGlassEnabled",c.getBoolean("shadeGlassEnabled")).putBoolean("lockGlassEnabled",c.getBoolean("lockGlassEnabled"))
             .putString("edgePanelNativeGlass",c.optString("edgePanelNativeGlass","{}")).putString("systemGlassStyle",c.getString("systemGlassStyle"))
@@ -278,9 +286,9 @@ public final class LocalCustomization {
     static Bundle hookConfigurationBundle() throws Exception {
         JSONObject c=hookConfiguration();
         Bundle out=new Bundle();
-        for (String key:new String[]{"notificationUndo","cameraRing","position","layout","units","indicatorDesign","unitLabel","unitSuffix","edgePanelTintMode","edgeHandleTintMode","edgePanelSide","edgePanelApps","edgePanelFolderNames","edgePanelActions","edgePanelAppRules","edgePanelNativeGlass","systemGlassStyle"}) out.putString(key,c.getString(key));
+        for (String key:new String[]{"notificationUndo","cameraRing","position","layout","units","indicatorDesign","unitLabel","unitSuffix","edgePanelTintMode","edgeHandleTintMode","edgePanelSide","edgePanelApps","edgePanelFolderNames","edgePanelActions","edgePanelAppRules","edgePanelExcludedApps","edgePanelNativeGlass","systemGlassStyle"}) out.putString(key,c.getString(key));
         for (String key:new String[]{"schema","interval","threshold","textSize","indicatorHeight","rateWidth","stackedTextSize","arrowScale","arrowGap","directionGap","iconGap","verticalOffset","horizontalPosition","unitGap","unitScale","decimals","edgePanelTextDurationMs","edgePanelTextTone","edgePanelPosition","edgePanelWidth","edgePanelHeight","edgePanelOpacity","edgePanelBlur","edgeHandleHeight","edgeHandleOpacity","edgeHandleBlur","safetyBoot"}) out.putInt(key,c.getInt(key));
-        for (String key:new String[]{"enabled","hideIdle","showUpload","showArrows","boldValue","boldText","edgePanelTextAdaptation","edgePanelEnabled","shadeGlassEnabled","lockGlassEnabled"}) out.putBoolean(key,c.getBoolean(key));
+        for (String key:new String[]{"enabled","hideIdle","showUpload","showArrows","boldValue","boldText","edgePanelTextAdaptation","edgePanelEnabled","edgePanelHideGames","shadeGlassEnabled","lockGlassEnabled"}) out.putBoolean(key,c.getBoolean(key));
         out.putLong("revision",c.getLong("revision")); out.putLong("safetyAt",c.getLong("safetyAt"));
         return out;
     }

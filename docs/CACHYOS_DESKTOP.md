@@ -37,7 +37,7 @@ Open the shield in **Remote keyboard** or **Live desktop** and choose **Turn on*
 
 Open **Tools → Security & privacy → Administrator password** to save, change, or remove the password for the selected SSH account. Wirehelm reuses the same biometric-protected password for administrator commands, power actions that require sudo, first sign-in, and KDE prompts. Actions that the PC already permits continue without requesting the password. Use **Verify administrator prompt** when the PC is already showing a KDE authentication dialog.
 
-Open **Tools → Security & privacy → Verify administrator prompt** on the CachyOS device while the expected KDE prompt is focused. Enter the PC administrator password and press Enter on the phone. Wirehelm checks the focused KDE authentication window and sends the password and Enter through KDE's keyboard portal. The existing keyboard access approval is shared with **Remote keyboard**. KDE may request it on the PC the first time. The phone reports when the keys were sent. The KDE dialog determines whether authentication succeeded.
+Open **Tools → Security & privacy → Verify administrator prompt** on the CachyOS device while the expected KDE prompt is focused. Enter the PC administrator password and press Enter on the phone. Use **Show password** to check it before submitting. Wirehelm checks the focused KDE authentication window and sends the password and Enter through KDE's keyboard portal. The existing keyboard access approval is shared with **Remote keyboard**. KDE may request it on the PC the first time. Wirehelm reads Plasma’s active keyboard map using `xkbcli` (provided by `libxkbcommon` on CachyOS) and sends physical keycodes, including Shift and AltGr when needed. Each character must be directly available in the PC’s active layout. The phone reports when the keys were sent. KDE determines whether authentication succeeded.
 
 **Set biometric password** lets you configure the password in advance. Android encrypts it for the verified SSH host and account. Later, opening the same tool checks for a focused prompt and asks for biometrics before entering the password and submitting it. You can update or forget the saved password from the same screen. The saved password survives a normal reboot and stays usable after the phone's first unlock. The PC needs a signed-in Plasma session.
 
@@ -49,6 +49,10 @@ In the Raspberry Pi’s **Network & Pi health** screen, choose the saved compute
 
 Wirehelm connects to the PC with its saved SSH account and uses the same checks as **Unlock PC** before opening **Live desktop**. At the physical Plasma login screen, approve access to the saved PC password using biometrics. An existing locked session asks for phone authentication. An already unlocked session only needs a display check.
 
+Both wake actions show step progress. A timed-out Pi route check retries once. Wirehelm waits up to 60 seconds for the PC’s SSH port after sending a wake packet. The SSH connection step allows 60 seconds and Plasma preparation allows two minutes. **Stop waiting** prevents later steps. The PC may still wake if the Pi already sent the packet. **Retry** starts a new run with a fresh reachability check.
+
+**Run history** keeps the last 20 finished runs on the phone for each Pi and target PC. Expand a run to see step outcomes and retries. History contains the start time and fixed action labels, with no SSH output or credentials. A completed launch means the Live desktop screen opened. That screen handles stream startup and any video errors.
+
 Tap **Check remote access** to check the Pi’s current route to the PC’s SSH port, confirm that the greeter helper is installed and that sudo lists it for the SSH account, and see whether this phone has a saved approval for **Live desktop**. KDE validates that approval when a Live desktop session starts.
 
 Use **Unlock PC** to sign in at the physical Plasma login screen, unlock an existing session and wake the display, or wake the display of an already unlocked desktop. Wirehelm checks the PC’s state over the verified SSH connection. The cold-boot path needs the greeter helper and a saved biometric PC password. The regular unlock uses phone authentication. An already unlocked session needs no prompt.
@@ -57,15 +61,41 @@ Use **Unlock PC** to sign in at the physical Plasma login screen, unlock an exis
 
 **Controls → Power controls** includes Lock, Unlock PC, Sleep, Lock & sleep, Restart and Shut down. Live desktop also offers **Lock & sleep** under its options. Lock & sleep waits for Plasma to report the lock before requesting suspend.
 
-Under **Controls → Display**, **Plasma text size** updates the General, menu, toolbar, taskbar, window title, fixed-width and small font roles while preserving their families and styles. Plasma’s GTK integration can sync the General font to GTK apps. Apps with their own fonts may need to be reopened or configured separately. Use **Display configuration** for resolution and refresh rate, scaling, orientation, primary display, mirroring and logical positions. Changes apply immediately. **Restore previous settings** is available for 15 seconds.
+Under **Controls → Display configuration → Plasma text size**, update the General, menu, toolbar, taskbar, window title, fixed-width and small font roles while preserving their families and styles. Plasma’s GTK integration can sync the General font to GTK apps. Apps with their own fonts may need to be reopened or configured separately.
+
+In **Display configuration**, choose **Extend**, **Mirror**, or **Use one display**. For Extend, select the main display, the second display, and its side. Wirehelm enables the selected displays and calculates positions from their resolution, scale, and orientation. **Advanced display settings** contains the individual resolution, refresh rate, scaling, orientation, mirroring, and position controls. Changes apply immediately. **Restore previous settings** is available for 15 seconds.
+
+**Gaming** and **Work** use both displays, make the 180 Hz monitor primary, set Plasma text to its 10 pt default, and add a taskbar on either display that lacks one. **Watching** uses only HDMI with 16 pt text and at least 150% display scaling. Scaling enlarges application controls as well as text. **Restore original display and text settings** restores the original arrangement and fonts saved on the PC. Preset changes can also be undone during the same 15-second window.
+
+**Advanced display settings** offers scaling from 50% to 400% in 5-point increments. Use **Apply and save to preset** to apply the edited display settings and save the resulting arrangement and current Plasma fonts to a chosen preset. A preset’s menu also offers **Save current settings** and, for a customized preset, **Reset to default**. Reset removes the saved customization for the next time that preset is applied. The original layout and font snapshot stays separate.
 
 ## Local model
+
+Tap the paperclip beside the message field to insert a UTF-8 text file from Android Files. Wirehelm appends the filename and contents to the editable draft. Each file can be up to 32 KiB. The text is sent to the PC when you send the message and counts toward the selected model context.
+
+In **Chat**, open the **Chat compaction** menu for **Compact now** or enable **Auto-compact** for that PC. The selected Ollama model summarizes older turns and keeps the last two exchanges verbatim, including text files inserted in those exchanges. The full transcript stays visible. Future replies use the summary and recent messages. Automatic compaction uses an estimate and starts before the selected context budget fills. The summary is saved only when chat history is enabled.
 
 Open **Tools → Remote access → Local model** on the connected Linux PC. Tap **Model and context** to choose an installed model for that PC. Refresh checks Ollama and shows whether the selected model is installed or loaded in memory. Wirehelm uses the existing SSH connection and the PC’s loopback Ollama service at `127.0.0.1:11434`. The initial choice is `huihui_ai/qwen2.5-coder-abliterate:14b-instruct`. Choose a token limit for Chat and Agent from the **Max context** dropdown in the model picker. Wirehelm saves it per PC and sends it to Ollama on the next request. Use a value that suits the selected model and the PC’s available memory.
 
 Select output in Terminal or text in an SFTP file preview, then tap **Ask local model**. The excerpt appears in an editable draft. Replies support Markdown, horizontally scrollable code blocks, **Copy code**, and **Paste into terminal**, which opens the command composer. Completed replies show available prompt-token counts, model load time and generation speed.
 
 Each PC keeps its own conversation, draft and active reply while moving between tools. **Stop reply** keeps the text already received. **New chat** clears the conversation. Enable **Save conversation on this phone** in the model picker to retain chat history in encrypted storage across app restarts. Turning it off deletes the saved copy.
+
+### OpenCode on the PC
+
+Open **Tools → Remote access → Local model → OpenCode** on a connected Linux PC. Enter the remote project directory, such as `~/Projects/Wirehelm`, and tap **Open**. Wirehelm remembers the folder for that PC and opens a dedicated terminal through its current SSH connection. OpenCode shows replies, tool progress, and approval requests in the terminal. Use OpenCode’s session picker to reopen a conversation.
+
+Wirehelm starts the `ollama/wirehelm-nemotron-bolt:8k` profile on the PC. Keep the Ollama endpoint on loopback. The launcher prompts through OpenCode before file edits and shell commands. Select another configured local model within OpenCode if needed.
+
+To set up the profile on another PC, install OpenCode, then create the short-context alias in Ollama:
+
+```sh
+ollama pull nemotron-3.5-bolt:e4b
+printf '%s\n' 'FROM nemotron-3.5-bolt:e4b' 'PARAMETER num_ctx 8192' > /tmp/wirehelm-bolt.Modelfile
+ollama create wirehelm-nemotron-bolt:8k -f /tmp/wirehelm-bolt.Modelfile
+```
+
+For OpenCode 1, add `wirehelm-nemotron-bolt:8k` to the local `ollama` provider with tool calling enabled, a context limit of 8192, and an output limit of 2048. Use `http://127.0.0.1:11434/v1` as the provider base URL. The PC’s OpenCode permissions still govern each operation.
 
 ### PC jobs and model memory
 

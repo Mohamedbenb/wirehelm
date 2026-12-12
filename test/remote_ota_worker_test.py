@@ -36,12 +36,19 @@ class OtaPreparationTest(unittest.TestCase):
             text = (project / 'lib/services' / (name + '.dart')).read_text(encoding='utf-8')
             code = text.split("r'''", 1)[1].rsplit("''';", 1)[0]
             (cls.home / filename).write_text(code, encoding='utf-8')
+        shutil.copyfile(project / 'assets/ota/ota_pipeline.py', cls.home / 'ota-pipeline-v1.py')
         cls.script = cls.home / 'ota-worker-1.py'
-        avbroot = Path(os.environ.get('WIREHELM_AVBROOT', 'C:/avbroot-pixel10/avbroot.exe'))
-        ksud = Path(os.environ.get('WIREHELM_KSUD', 'C:/avbroot-pixel10/ksud-v3.3.1.exe'))
+        tools = Path('C:/avbroot-pixel10') if os.name == 'nt' else Path.home() / 'avbroot-pixel10'
+        suffix = '.exe' if os.name == 'nt' else ''
+        avbroot = Path(os.environ.get('WIREHELM_AVBROOT', tools / ('avbroot' + suffix)))
+        ksud = Path(os.environ.get('WIREHELM_KSUD', tools / ('ksud-v3.3.1' + suffix)))
         cls.avb = cls.setup / ('avbroot.exe' if os.name == 'nt' else 'avbroot')
         shutil.copy2(avbroot, cls.avb)
         shutil.copy2(ksud, cls.setup / ('ksud-v3.3.1.exe' if os.name == 'nt' else 'ksud-v3.3.1'))
+        cls.custota = None
+        if os.environ.get('WIREHELM_CUSTOTA_TOOL'):
+            cls.custota = cls.setup / ('custota-tool' + suffix)
+            shutil.copy2(os.environ['WIREHELM_CUSTOTA_TOOL'], cls.custota)
         for name in ['avb', 'ota']:
             cls.tool('key', 'generate-key', '--key-type', 'rsa4096', '--output', cls.setup / (name + '.key'),
                      '--pass-env-var', 'WIREHELM_TEST_PASSPHRASE')
@@ -71,7 +78,7 @@ class OtaPreparationTest(unittest.TestCase):
             while time.monotonic() < until:
                 jobs = cls.call('list').get('result', {}).get('jobs', [])
                 if not any(cls.output.glob('.wirehelm-ota-*')) and not any(
-                        j['phase'] in {'starting', 'source', 'keys', 'extracting', 'compatibility', 'rooting', 'signing', 'verifying', 'checksum', 'stopping'} for j in jobs):
+                        j['phase'] in {'starting', 'source', 'keys', 'source_verify', 'extracting', 'compatibility', 'rooting', 'signing', 'verifying', 'checksum', 'stopping'} for j in jobs):
                     break
                 time.sleep(0.1)
         finally:
@@ -168,12 +175,23 @@ class OtaPreparationTest(unittest.TestCase):
         before = {p.name: p.read_bytes() for p in self.setup.glob('*.key')}
         job_id = self.start()
         result = self.wait(job_id, {'complete'})
-        self.assertEqual(result['kmi'], 'android15-6.6')
+        expected_kmi = os.environ.get('WIREHELM_OTA_EXPECTED_KMI')
+        if expected_kmi:
+            self.assertEqual(result['kmi'], expected_kmi)
+        else:
+            self.assertRegex(result['kmi'], r'\Aandroid[0-9]+-[0-9]+\.[0-9]+\Z')
         signed = self.output / (job_id + '.zip')
         with signed.open('rb') as stream:
             self.assertEqual(hashlib.file_digest(stream, 'sha256').hexdigest(), result['sha256'])
         self.tool('ota', 'verify', '--input', signed, '--cert-ota', self.setup / 'ota.crt',
                   '--public-key-avb', self.setup / 'avb_pkmd.bin')
+        if self.custota:
+            bundle = Path(result['bundle'])
+            descriptor = json.loads((bundle / 'frankel.json').read_text())
+            self.assertEqual(descriptor['full']['location_ota'], signed.name)
+            self.assertTrue((bundle / signed.name).samefile(signed))
+            subprocess.run([self.custota, 'show-csig', '--input', bundle / (signed.name + '.csig'),
+                            '--cert', self.setup / 'ota.crt'], check=True, capture_output=True, timeout=30)
         for path in self.setup.glob('*.key'):
             self.assertEqual(path.read_bytes(), before[path.name])
         self.assert_journal_has_no_credentials()

@@ -99,7 +99,13 @@ class _EdgeControlWorker {
         call.method == 'keyboardRead' || call.method == 'keyboardSend';
     final administrator = call.method == 'verifyAdministrator';
     final pc = switch (call.method) {
-      'pcRead' || 'pcPower' || 'pcUnlock' || 'textRead' || 'textApply' => true,
+      'pcRead' ||
+      'pcPower' ||
+      'pcUnlock' ||
+      'textRead' ||
+      'textApply' ||
+      'displayRead' ||
+      'displayApply' => true,
       _ => false,
     };
     if (lookup == null) {
@@ -260,6 +266,20 @@ class _EdgeControlWorker {
       try {
         switch (call.method) {
           case 'pcRead':
+          case 'displayRead':
+            return target;
+          case 'displayApply':
+            final preset = args['preset'];
+            if (!const {'gaming', 'work', 'watching'}.contains(preset)) {
+              return {'error': 'Choose a display preset.'};
+            }
+            if (!await canUseSession()) {
+              return {'error': 'The Controls page is unavailable.'};
+            }
+            await PlasmaSettings(
+              device,
+              session,
+            ).run({'action': 'preset', 'preset': preset});
             return target;
           case 'pcPower':
             try {

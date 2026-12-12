@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Wirehelm Private Tabs",
-  "description": "Save and restore a private window with the local Wirehelm helper.",
-  "version": "0.1.0",
+  "description": "View Firefox windows and save or restore regular and private tabs with Wirehelm.",
+  "version": "0.2.4",
   "incognito": "spanning",
   "permissions": ["tabs", "nativeMessaging"],
   "background": {"scripts": ["background.js"]},

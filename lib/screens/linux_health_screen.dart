@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -7,6 +9,7 @@ import '../services/pi_wake.dart';
 import '../services/plasma_desktop_resume.dart';
 import '../services/plasma_first_sign_in.dart';
 import '../services/wayland_access.dart';
+import '../services/workflow.dart';
 import '../ssh/ssh_session.dart';
 import '../widgets/desktop_recovery.dart';
 import 'remote_desktop_screen.dart';
@@ -38,6 +41,49 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
   bool _loading = false;
   bool _waking = false, _cancelWake = false, _readyToConnect = false;
   String? _savedMac, _wakeStatus;
+  WorkflowRun? _run;
+  WorkflowHistory _history(Device peer) =>
+      WorkflowHistory([widget.device.id, peer.id]);
+
+  Future<void> _showHistory() async {
+    final peer = _peer!;
+    try {
+      final entries = await _history(peer).read();
+      if (!mounted || _peer != peer || _waking) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        builder: (context) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+            children: [
+              Text(
+                'Run history · ${peer.name}',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              if (entries.isEmpty) const ListTile(title: Text('No runs yet')),
+              for (final entry in entries)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(entry.split('\n').first),
+                  subtitle: Text(entry.split('\n').last),
+                  children: [
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(entry.split('\n').skip(1).join('\n')),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) setState(() => _wakeStatus = 'Could not load run history.');
+    }
+  }
+
   ({String stage, String details, SshSession? session})? _desktopFailure;
   bool _checkingAccess = false;
   String? _accessStatus;
@@ -190,27 +236,133 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
   Future<void> _wake({bool openDesktop = false}) async {
     final peer = _peer;
     if (peer == null || _waking || _checkingAccess) return;
-    setState(() {
-      _waking = true;
-      _cancelWake = false;
-      _readyToConnect = false;
-      _desktopFailure = null;
-    });
-    bool cancelled() =>
-        !mounted || _cancelWake || ModalRoute.of(context)?.isCurrent != true;
+    final connect = widget.onConnectPeer;
+    if (openDesktop && connect == null) return;
+    final history = _history(peer);
+    final mac = _wakeMac;
+    late LinuxHealthReport report;
+    SshSession? desktopSession;
+    bool cancelled() => !mounted || _cancelWake;
     void status(String text) {
       if (!cancelled()) setState(() => _wakeStatus = text);
     }
 
-    var stage = 'Reach the PC from the Pi';
-    SshSession? desktopSession;
-    void fail(String details) {
+    bool lostFocus() => !mounted || ModalRoute.of(context)?.isCurrent != true;
+    final run = WorkflowRun(openDesktop ? 'Open desktop' : 'Wake PC', [
+      WorkflowStep('Check Pi route', const Duration(seconds: 28), (
+        stopped,
+      ) async {
+        status('Checking the Pi’s current LAN route…');
+        final result = await fetchLinuxHealth(
+          device: widget.device,
+          session: widget.session,
+          peer: peer,
+        );
+        if (!stopped()) report = result;
+      }, retryTimeout: true),
+      WorkflowStep('Reach the PC from the Pi', const Duration(seconds: 80), (
+        stopped,
+      ) async {
+        final ready = await wakePcViaPi(
+          report: report,
+          peer: peer,
+          session: widget.session,
+          mac: mac,
+          cancelled: () => stopped() || lostFocus(),
+          onStatus: (text) {
+            if (!stopped()) status(text);
+          },
+        );
+        if (stopped()) return;
+        if (lostFocus()) {
+          _cancelWake = true;
+          return;
+        }
+        if (!ready) {
+          throw StateError(_wakeStatus ?? 'The PC did not respond over SSH.');
+        }
+        setState(() => _readyToConnect = true);
+      }),
+      if (openDesktop && connect != null) ...[
+        WorkflowStep('Connect over SSH', const Duration(seconds: 60), (
+          stopped,
+        ) async {
+          status('Connecting to ${peer.name}…');
+          final session = await connect(peer);
+          if (!stopped()) desktopSession = session;
+        }),
+        WorkflowStep('Sign in or unlock Plasma', const Duration(minutes: 2), (
+          stopped,
+        ) async {
+          if (lostFocus()) {
+            _cancelWake = true;
+            return;
+          }
+          final prepared = await preparePlasmaDesktop(
+            device: peer,
+            session: desktopSession!,
+            cancelled: () => stopped() || lostFocus(),
+            onStatus: (text) {
+              if (!stopped()) status(text);
+            },
+            allowFirstSignIn: true,
+          );
+          if (stopped()) return;
+          if (prepared == PlasmaDesktopPreparation.cancelled || lostFocus()) {
+            status('Desktop unlock canceled.');
+            _cancelWake = true;
+            return;
+          }
+          status(prepared.message);
+        }),
+        WorkflowStep('Launch Live desktop', const Duration(seconds: 5), (
+          stopped,
+        ) async {
+          if (lostFocus()) {
+            _cancelWake = true;
+            return;
+          }
+          unawaited(
+            Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => RemoteDesktopScreen(
+                  device: peer,
+                  session: desktopSession!,
+                  startOnOpen: true,
+                  onReconnect: () async {
+                    await connect(peer);
+                  },
+                ),
+              ),
+            ),
+          );
+          _wakeStatus = null;
+        }),
+      ],
+    ]);
+    setState(() {
+      _run = run;
+      _waking = true;
+      _cancelWake = false;
+      _readyToConnect = false;
+      _desktopFailure = null;
+      _wakeStatus = null;
+    });
+    try {
+      await run.run(
+        cancelled: cancelled,
+        changed: () {
+          if (mounted) setState(() {});
+        },
+      );
+    } catch (error) {
       if (cancelled()) return;
+      final details = error is StateError ? error.message : '$error';
       setState(() {
         if (openDesktop) {
           _wakeStatus = null;
           _desktopFailure = (
-            stage: stage,
+            stage: run.stage,
             details: details,
             session: desktopSession,
           );
@@ -218,69 +370,22 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
           _wakeStatus = details;
         }
       });
-    }
-
-    try {
-      final ready = await wakePcViaPi(
-        pi: widget.device,
-        peer: peer,
-        session: widget.session,
-        mac: _wakeMac,
-        cancelled: cancelled,
-        onStatus: status,
-      );
-      if (cancelled()) return;
-      if (!ready) {
-        if (openDesktop) {
-          fail(_wakeStatus ?? 'The PC did not respond over SSH.');
-        }
-        return;
-      }
-      setState(() => _readyToConnect = true);
-
-      final connect = widget.onConnectPeer;
-      if (!openDesktop || connect == null) return;
-      stage = 'Connect over SSH';
-      status('Connecting to ${peer.name}…');
-      final connectedSession = await connect(peer);
-      desktopSession = connectedSession;
-      if (cancelled()) return;
-      stage = 'Sign in or unlock Plasma';
-      final prepared = await preparePlasmaDesktop(
-        device: peer,
-        session: connectedSession,
-        cancelled: cancelled,
-        onStatus: status,
-        allowFirstSignIn: true,
-      );
-      if (!mounted || _cancelWake) return;
-      if (prepared == PlasmaDesktopPreparation.cancelled) {
-        status('Desktop unlock canceled.');
-        return;
-      }
-      if (ModalRoute.of(context)?.isCurrent != true) return;
-      status(
-        prepared == PlasmaDesktopPreparation.displayUnconfirmed
-            ? 'Display wake could not be confirmed. Opening Live desktop…'
-            : 'Opening live desktop…',
-      );
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) => RemoteDesktopScreen(
-            device: peer,
-            session: connectedSession,
-            startOnOpen: true,
-            onReconnect: () async {
-              await connect(peer);
-            },
-          ),
-        ),
-      );
-      if (!cancelled()) setState(() => _wakeStatus = null);
-    } catch (error) {
-      fail(error is StateError ? error.message.toString() : '$error');
     } finally {
-      if (mounted) setState(() => _waking = false);
+      var saved = false;
+      try {
+        saved = await history.add(run);
+      } catch (_) {
+        // History storage must never change the outcome of a desktop action.
+      }
+      if (mounted) {
+        setState(() {
+          _waking = false;
+          if (!saved) {
+            _wakeStatus = '${_wakeStatus ?? ""} Run history unavailable.'
+                .trim();
+          }
+        });
+      }
     }
   }
 
@@ -411,6 +516,36 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
                 label: const Text('Connect to PC'),
               ),
             ],
+            if (_run case final run? when _waking) ...[
+              const SizedBox(height: 12),
+              for (var i = 0; i < run.steps.length; i++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Icon(
+                        switch (run.states[i]) {
+                          WorkflowState.complete => Icons.check_circle_outline,
+                          WorkflowState.running =>
+                            Icons.arrow_circle_right_outlined,
+                          WorkflowState.waiting => Icons.circle_outlined,
+                          WorkflowState.cancelled => Icons.cancel_outlined,
+                          _ => Icons.error_outline,
+                        },
+                        size: 20,
+                        semanticLabel: run.states[i].name,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          run.steps[i].label +
+                              (run.attempts[i] > 1 ? ' · Retry' : ''),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
             if (_waking) ...[
               const SizedBox(height: 8),
               TextButton(
@@ -457,6 +592,13 @@ class _LinuxHealthScreenState extends State<LinuxHealthScreen> {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: busy ? null : _checkRemoteAccess,
               ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.history),
+              title: const Text('Run history'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: busy ? null : _showHistory,
+            ),
             if (_checkingAccess) const LinearProgressIndicator(),
             if (_accessStatus case final message?)
               Semantics(liveRegion: true, child: Text(message)),

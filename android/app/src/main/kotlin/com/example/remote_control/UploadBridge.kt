@@ -12,7 +12,10 @@ import java.io.InputStream
 import java.util.concurrent.Executors
 
 class UploadBridge(private val activity: MainActivity, messenger: BinaryMessenger) {
-    companion object { const val REQUEST = 7412 }
+    companion object {
+        const val REQUEST = 7412
+        private const val TEXT_FILE_LIMIT = 32 * 1024
+    }
     private val channel = MethodChannel(messenger, "remote_control/uploads")
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -20,19 +23,42 @@ class UploadBridge(private val activity: MainActivity, messenger: BinaryMessenge
     private var stream: InputStream? = null
     init {
         channel.setMethodCallHandler { call, result ->
-            if (call.method == "pick") {
+            if (call.method == "pick" || call.method == "pickFolder") {
                 if (selection != null) { result.error("UPLOAD_BUSY", "File picker is already open.", null) }
                 else {
                     selection = result
                     try {
-                        activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        val intent = if (call.method == "pickFolder") {
+                            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        } else Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
-                        }, REQUEST)
+                        }
+                        activity.startActivityForResult(intent, REQUEST)
                     } catch (e: Exception) { selection = null; result.error("UPLOAD_FAILED", e.message, null) }
                 }
             } else worker.execute {
                 try {
                     val response = when (call.method) {
+                        "readTextFile" -> {
+                            val uri = Uri.parse(call.argument<String>("uri") ?: error("Missing file URI"))
+                            val input = activity.contentResolver.openInputStream(uri)
+                                ?: error("Cannot open selected file.")
+                            input.use {
+                                val buffer = ByteArray(TEXT_FILE_LIMIT + 1)
+                                var length = 0
+                                while (length < buffer.size) {
+                                    val count = it.read(buffer, length, buffer.size - length)
+                                    if (count < 0) break
+                                    check(count > 0) { "Could not read selected file." }
+                                    length += count
+                                }
+                                if (length > TEXT_FILE_LIMIT) {
+                                    main.post { result.error("TEXT_FILE_TOO_LARGE", null, null) }
+                                    return@execute
+                                }
+                                buffer.copyOf(length)
+                            }
+                        }
                         "open" -> {
                             stream?.close()
                             stream = activity.contentResolver.openInputStream(Uri.parse(call.argument<String>("uri") ?: error("Missing file URI"))) ?: error("Cannot open selected file.")
@@ -56,6 +82,10 @@ class UploadBridge(private val activity: MainActivity, messenger: BinaryMessenge
         selection = null
         val uri = data?.data
         if (code != Activity.RESULT_OK || uri == null) { result.success(null); return }
+        if (android.provider.DocumentsContract.isTreeUri(uri)) {
+            result.success(mapOf("name" to android.provider.DocumentsContract.getTreeDocumentId(uri).substringAfterLast('/'), "uri" to uri.toString()))
+            return
+        }
         worker.execute {
             try {
                 var name = "upload.bin"

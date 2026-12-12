@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/device.dart';
 import '../services/remote_downloads.dart';
@@ -14,12 +15,14 @@ class RemoteDownloadsScreen extends StatefulWidget {
   final Device device;
   final SshSession session;
   final List<Device> peerDevices;
+  final bool selectOta;
 
   const RemoteDownloadsScreen({
     super.key,
     required this.device,
     required this.session,
     this.peerDevices = const [],
+    this.selectOta = false,
   });
 
   @override
@@ -37,6 +40,10 @@ class _RemoteDownloadsScreenState extends State<RemoteDownloadsScreen>
   Timer? _timer;
 
   bool get _online => _session.isConnected && _session.deviceId == _device.id;
+  bool _isZip(RemoteDownload job) => job.name.toLowerCase().endsWith('.zip');
+  bool _verified(RemoteDownload job) =>
+      job.expectedSha256.isNotEmpty &&
+      job.expectedSha256.toLowerCase() == job.actualSha256.toLowerCase();
   Map<String, Device> get _devices => {
     widget.device.id: widget.device,
     for (final device in widget.peerDevices) device.id: device,
@@ -139,6 +146,7 @@ class _RemoteDownloadsScreenState extends State<RemoteDownloadsScreen>
             device: _device,
             session: _session,
             folder: _folder,
+            ota: widget.selectOta,
           ),
         ),
       );
@@ -265,10 +273,13 @@ class _RemoteDownloadsScreenState extends State<RemoteDownloadsScreen>
                     label: const Text('Open folder'),
                   ),
                 if (job.phase == 'complete' &&
-                    job.name.toLowerCase().endsWith('.zip'))
+                    _isZip(job) &&
+                    (!widget.selectOta || _verified(job)))
                   TextButton.icon(
                     onPressed: !_online
                         ? null
+                        : widget.selectOta
+                        ? () => Navigator.of(context).pop(job)
                         : () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
                               builder: (_) => OtaPreparationScreen(
@@ -280,7 +291,7 @@ class _RemoteDownloadsScreenState extends State<RemoteDownloadsScreen>
                             ),
                           ),
                     icon: const Icon(Icons.security),
-                    label: const Text('Prepare OTA'),
+                    label: Text(widget.selectOta ? 'Use OTA' : 'Prepare OTA'),
                   ),
               ],
             ),
@@ -291,98 +302,103 @@ class _RemoteDownloadsScreenState extends State<RemoteDownloadsScreen>
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('Remote downloads'),
-      actions: [
-        IconButton(
-          tooltip: 'Refresh',
-          onPressed: _busy || !_online ? null : _refresh,
-          icon: const Icon(Icons.refresh),
-        ),
-      ],
-    ),
-    floatingActionButton: FloatingActionButton.extended(
-      onPressed: _busy || !_online || _folder.isEmpty ? null : _add,
-      icon: const Icon(Icons.add),
-      label: const Text('New download'),
-    ),
-    body: Column(
-      children: [
-        SizedBox(
-          height: 4,
-          child: _busy ? const LinearProgressIndicator() : null,
-        ),
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              DropdownButtonFormField<String>(
-                key: ValueKey(_device.id),
-                initialValue: _device.id,
-                decoration: const InputDecoration(labelText: 'Download to'),
-                items: _devices.values.map((device) {
-                  final connected = device.id == widget.device.id
-                      ? widget.session.isConnected
-                      : sshSessions.isConnected(device.id);
-                  return DropdownMenuItem(
-                    value: device.id,
-                    enabled: connected,
-                    child: Text(
-                      '${device.name}${connected ? '' : ' · offline'}',
-                    ),
-                  );
-                }).toList(),
-                onChanged: _busy ? null : _selectDevice,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                _online
-                    ? 'Downloads keep running on this device after you disconnect.'
-                    : 'Reconnect to refresh this device’s download status.',
-              ),
-              if (_error.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    _error,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ),
-            ],
+  Widget build(BuildContext context) {
+    final jobs = widget.selectOta ? _jobs.where(_isZip).toList() : _jobs;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.selectOta ? 'OTA downloads' : 'Remote downloads'),
+        actions: [
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: _busy || !_online ? null : _refresh,
+            icon: const Icon(Icons.refresh),
           ),
-        ),
-        Expanded(
-          child: _jobs.isEmpty
-              ? Center(
-                  child: Text(
-                    _busy
-                        ? 'Checking downloads…'
-                        : 'Your remote downloads will appear here.',
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 100),
-                  itemCount: _jobs.length,
-                  itemBuilder: (_, index) => _card(_jobs[index]),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _busy || !_online || _folder.isEmpty ? null : _add,
+        icon: const Icon(Icons.add),
+        label: Text(widget.selectOta ? 'New OTA download' : 'New download'),
+      ),
+      body: Column(
+        children: [
+          SizedBox(
+            height: 4,
+            child: _busy ? const LinearProgressIndicator() : null,
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DropdownButtonFormField<String>(
+                  key: ValueKey(_device.id),
+                  initialValue: _device.id,
+                  decoration: const InputDecoration(labelText: 'Download to'),
+                  items: _devices.values.map((device) {
+                    final connected = device.id == widget.device.id
+                        ? widget.session.isConnected
+                        : sshSessions.isConnected(device.id);
+                    return DropdownMenuItem(
+                      value: device.id,
+                      enabled: connected,
+                      child: Text(
+                        '${device.name}${connected ? '' : ' · offline'}',
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: _busy ? null : _selectDevice,
                 ),
-        ),
-      ],
-    ),
-  );
+                const SizedBox(height: 8),
+                Text(
+                  _online
+                      ? 'Downloads keep running on this device after you disconnect.'
+                      : 'Reconnect to refresh this device’s download status.',
+                ),
+                if (_error.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      _error,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: jobs.isEmpty
+                ? Center(
+                    child: Text(
+                      _busy
+                          ? 'Checking downloads…'
+                          : 'Your remote downloads will appear here.',
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 100),
+                    itemCount: jobs.length,
+                    itemBuilder: (_, index) => _card(jobs[index]),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _DownloadForm extends StatefulWidget {
   final Device device;
   final SshSession session;
   final String folder;
+  final bool ota;
   const _DownloadForm({
     required this.device,
     required this.session,
     required this.folder,
+    required this.ota,
   });
 
   @override
@@ -438,7 +454,9 @@ class _DownloadFormState extends State<_DownloadForm> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('New download')),
+    appBar: AppBar(
+      title: Text(widget.ota ? 'New OTA download' : 'New download'),
+    ),
     body: Form(
       key: _key,
       child: ListView(
@@ -448,6 +466,29 @@ class _DownloadFormState extends State<_DownloadForm> {
             'Save on ${widget.device.name}',
             style: Theme.of(context).textTheme.titleLarge,
           ),
+          if (widget.ota) ...[
+            const Text(
+              'Use the full OTA ZIP for your Pixel and its published SHA-256.',
+            ),
+            TextButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(
+                  const ClipboardData(
+                    text: 'https://developers.google.com/android/ota',
+                  ),
+                );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Google OTA page link copied'),
+                    ),
+                  );
+                }
+              },
+              icon: const Icon(Icons.copy),
+              label: const Text('Copy Google OTA page link'),
+            ),
+          ],
           const SizedBox(height: 20),
           TextFormField(
             controller: _url,
@@ -468,9 +509,14 @@ class _DownloadFormState extends State<_DownloadForm> {
             autocorrect: false,
             decoration: const InputDecoration(labelText: 'Filename'),
             onChanged: (_) => _nameEdited = true,
-            validator: (value) => value == null || value.trim().isEmpty
-                ? 'Choose a filename.'
-                : null,
+            validator: (value) {
+              final name = value?.trim() ?? '';
+              if (name.isEmpty) return 'Choose a filename.';
+              if (widget.ota && !name.toLowerCase().endsWith('.zip')) {
+                return 'Choose a ZIP filename.';
+              }
+              return null;
+            },
           ),
           const SizedBox(height: 16),
           TextFormField(
@@ -492,16 +538,17 @@ class _DownloadFormState extends State<_DownloadForm> {
           TextFormField(
             controller: _sha,
             autocorrect: false,
-            decoration: const InputDecoration(
-              labelText: 'SHA-256 · optional',
+            decoration: InputDecoration(
+              labelText: widget.ota ? 'SHA-256' : 'SHA-256 · optional',
               helperText: 'Paste the checksum supplied by the download source.',
             ),
-            validator: (value) =>
-                value == null ||
-                    value.trim().isEmpty ||
-                    RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(value.trim())
-                ? null
-                : 'Enter all 64 hexadecimal characters.',
+            validator: (value) {
+              final sha = value?.trim() ?? '';
+              if (!widget.ota && sha.isEmpty) return null;
+              return RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(sha)
+                  ? null
+                  : 'Enter all 64 hexadecimal characters.';
+            },
           ),
           const SizedBox(height: 20),
           const Text(

@@ -13,15 +13,16 @@ import subprocess
 import sys
 import threading
 import time
-import zipfile
 
 
+pipeline = runpy.run_path(str(Path(__file__).with_name('ota-pipeline-v1.py')))
 runtime = runpy.run_path(str(Path(__file__).with_name('worker-1.py')))
 write_json = runtime['write_json']
 read_json = runtime['read_json']
 lock = runtime['lock']
 ROOT = Path.home() / '.wirehelm' / 'ota-preparation'
-ACTIVE = {'starting', 'source', 'keys', 'extracting', 'compatibility', 'rooting', 'signing', 'verifying', 'checksum'}
+ACTIVE = {'starting', 'source', 'keys', 'source_verify', 'extracting', 'compatibility',
+          'rooting', 'signing', 'verifying', 'custota', 'checksum'}
 
 
 def resolve(text, directory=False):
@@ -55,23 +56,6 @@ def browse_zip_folder(request):
     return dict(path=folder.as_posix(), entries=entries)
 
 
-def metadata(path):
-    with zipfile.ZipFile(path) as archive:
-        names = set(archive.namelist())
-        required = {'payload.bin', 'payload_properties.txt', 'META-INF/com/android/metadata'}
-        if not required.issubset(names):
-            raise ValueError('Select a full Android A/B OTA ZIP.')
-        entry = archive.getinfo('META-INF/com/android/metadata')
-        if entry.file_size > 128 * 1024:
-            raise ValueError('OTA metadata is too large.')
-        values = dict(line.split('=', 1) for line in archive.read(entry).decode('utf-8').splitlines() if '=' in line)
-    if values.get('ota-type') != 'AB' or values.get('pre-build') or values.get('pre-build-incremental'):
-        raise ValueError('Incremental OTAs are unsupported. Choose the full OTA.')
-    if not values.get('pre-device') or not values.get('post-build') or not values.get('post-timestamp', '').isdigit():
-        raise ValueError('The OTA is missing device or build metadata.')
-    return values
-
-
 def short_command(args):
     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
     result = subprocess.run([str(a) for a in args], capture_output=True, text=True,
@@ -84,12 +68,8 @@ def short_command(args):
 def inspect(request):
     setup = resolve(request['setup'], True)
     source = resolve(request['input'])
-    info = metadata(source)
     device = request.get('device', '')
-    if not device or device not in info['pre-device'].split('|'):
-        raise ValueError('This OTA does not target this phone’s device codename.')
-    if int(info['post-timestamp']) < int(request.get('timestamp', 0)):
-        raise ValueError('The OTA build is older than the installed phone build.')
+    info = pipeline['inspect_ota'](source, device, request.get('timestamp', 0))
     avbroot = setup / ('avbroot.exe' if os.name == 'nt' else 'avbroot')
     version = request.get('kernelSuVersion', '').removeprefix('v')
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
@@ -100,6 +80,7 @@ def inspect(request):
     required = [avbroot, setup / 'avb.key', setup / 'ota.key', setup / 'ota.crt', setup / 'avb_pkmd.bin']
     if ksud is None or any(not p.is_file() for p in required):
         raise ValueError('Setup needs avbroot, a matching ksud tool, avb.key, ota.key, ota.crt and avb_pkmd.bin.')
+    custota = setup / ('custota-tool.exe' if os.name == 'nt' else 'custota-tool')
     avb_version = short_command([avbroot, '--version'])
     ksu_version = short_command([ksud, '--version'])
     if ksu_version != 'ksud ' + version:
@@ -119,7 +100,7 @@ def inspect(request):
             encrypted[name + 'Encrypted'] = b'ENCRYPTED' in key.readline()
     return dict(device=device, build=info['post-build'], patchLevel=info.get('post-security-patch-level', ''),
                 input=str(source), inputBytes=source.stat().st_size, inputMtime=source.stat().st_mtime_ns,
-                setup=str(setup), avbroot=str(avbroot), ksud=str(ksud), avbrootVersion=avb_version,
+                setup=str(setup), avbroot=str(avbroot), ksud=str(ksud), custotaTool=str(custota) if custota.is_file() else '', avbrootVersion=avb_version,
                 kernelSuVersion=version, avbFingerprint=hashlib.sha256(public).hexdigest(),
                 otaFingerprint=fingerprint, **encrypted)
 
@@ -135,8 +116,13 @@ def job_path(job_id):
 
 def state(path, **values):
     result = read_json(path / 'state.json') if (path / 'state.json').exists() else {}
+    now = int(time.time() * 1000)
+    if 'phase' in values and values['phase'] != result.get('phase'):
+        result.pop('processedBytes', None)
+        result.pop('totalBytes', None)
+        result['phaseStartedAt'] = now
     result.update(values)
-    result['updatedAt'] = int(time.time() * 1000)
+    result['updatedAt'] = now
     write_json(path / 'state.json', result)
     return result
 
@@ -150,7 +136,8 @@ def public_job(path):
         elif not free and (path / 'cancel').exists():
             result['phase'] = 'stopping'
     return dict(result, id=path.name, name=config['outputName'], folder=config['outputFolder'],
-                build=config['plan']['build'], createdAt=config['createdAt'])
+                build=config['plan']['build'], createdAt=config['createdAt'],
+                observedAt=int(time.time() * 1000))
 
 
 class Cancelled(Exception):
@@ -164,13 +151,22 @@ def check_cancel(path):
 
 def digest(path, job):
     sha = hashlib.sha256()
+    processed = 0
+    report_at = 0
     with path.open('rb') as source:
+        total = os.fstat(source.fileno()).st_size
+        state(job, processedBytes=0, totalBytes=total)
         while True:
             check_cancel(job)
             chunk = source.read(1024 * 1024)
             if not chunk:
                 break
             sha.update(chunk)
+            processed += len(chunk)
+            now = time.monotonic()
+            if now >= report_at or processed == total:
+                state(job, processedBytes=processed, totalBytes=total)
+                report_at = now + 1
     return sha.hexdigest()
 
 
@@ -205,6 +201,8 @@ def command(path, args, work, env=None):
             phase = read_json(path / 'state.json')['phase']
             if phase == 'keys':
                 raise ValueError('The signing key check failed. Check the selected keys and passphrases.')
+            if phase == 'source_verify':
+                raise ValueError('The stock OTA failed signature or integrity verification.')
             if phase == 'verifying':
                 raise ValueError('The signed OTA failed verification. No output was published.')
             raise ValueError('The ' + Path(args[0]).name + ' step failed during ' + phase + '. No output was published.')
@@ -229,79 +227,27 @@ def prepare(path, config, secrets):
     work = folder / ('.wirehelm-ota-' + path.name)
     work.mkdir(mode=0o700)
     try:
-        state(path, phase='source')
-        if digest(source, path) != config['sha256']:
-            raise ValueError('The source OTA SHA-256 does not match the supplied checksum.')
-        if source.stat().st_size != plan['inputBytes'] or source.stat().st_mtime_ns != plan['inputMtime']:
-            raise ValueError('The source OTA changed after inspection.')
-        avb = plan['avbroot']
-        ksu = plan['ksud']
-        trusted_avb = (setup / 'avb_pkmd.bin').read_bytes()
-        trusted_cert = (setup / 'ota.crt').read_bytes()
-        if hashlib.sha256(trusted_avb).hexdigest() != plan['avbFingerprint']:
-            raise ValueError('The trusted AVB public key changed after inspection.')
-        if hashlib.sha256(ssl.PEM_cert_to_DER_cert(trusted_cert.decode('utf-8'))).hexdigest() != plan['otaFingerprint']:
-            raise ValueError('The OTA certificate changed after inspection.')
-        pinned_avb = work / 'trusted-avb.bin'
-        pinned_cert = work / 'trusted-ota.crt'
-        pinned_avb.write_bytes(trusted_avb)
-        pinned_cert.write_bytes(trusted_cert)
-        # Keep host-tool execution serial after inconsistent parallel verification.
-        environment = dict(os.environ, TMP=str(work), TEMP=str(work), TMPDIR=str(work), RAYON_NUM_THREADS='1')
-        signing_env = dict(environment, WIREHELM_AVB_PASS=secrets.get('avb', ''), WIREHELM_OTA_PASS=secrets.get('ota', ''))
-        state(path, phase='keys')
-        avb_public = work / 'avb-public.bin'
-        ota_public = work / 'ota-public.bin'
-        cert_public = work / 'cert-public.bin'
-        command(path, [avb, 'key', 'encode-avb', '--key', setup / 'avb.key', '--pass-env-var', 'WIREHELM_AVB_PASS', '--output', avb_public], work, signing_env)
-        if avb_public.read_bytes() != trusted_avb:
-            raise ValueError('The AVB private key does not match the trusted public key.')
-        command(path, [avb, 'key', 'encode-avb', '--key', setup / 'ota.key', '--pass-env-var', 'WIREHELM_OTA_PASS', '--output', ota_public], work, signing_env)
-        command(path, [avb, 'key', 'encode-avb', '--cert', pinned_cert, '--output', cert_public], work, environment)
-        if ota_public.read_bytes() != cert_public.read_bytes():
-            raise ValueError('The OTA private key does not match its certificate.')
-        command(path, [avb, 'ota', 'verify', '--input', source], work, environment)
-        state(path, phase='extracting')
-        images = work / 'images'
-        images.mkdir()
-        command(path, [avb, 'ota', 'extract', '--input', source, '--directory', images,
-                       '--partition', 'boot', '--partition', 'init_boot'], work, environment)
-        state(path, phase='compatibility')
-        # KernelSU reads the target kernel's compression and KMI itself. The
-        # scratch boot patch is used only to obtain that compatibility result.
-        probe = command(path, [ksu, 'boot-patch', '--boot', images / 'boot.img',
-                               '--out', work, '--out-name', 'kmi-probe.img'], work, environment)
-        match = re.search(r'^- KMI: (android[0-9]+-[0-9]+\.[0-9]+)$', probe, re.M)
-        if not match:
-            raise ValueError('KernelSU could not identify the target OTA kernel compatibility.')
-        kmi = match[1]
-        (work / 'kmi-probe.img').unlink()
-        state(path, phase='rooting', kmi=kmi)
-        patched = work / 'kernelsu-init-boot.img'
-        command(path, [ksu, 'boot-patch', '--boot', images / 'init_boot.img', '--kmi', kmi,
-                       '--out', work, '--out-name', patched.name], work, environment)
-        state(path, phase='signing')
-        signed = work / 'signed-ota.zip'
-        command(path, [avb, 'ota', 'patch', '--input', source, '--output', signed,
-                       '--key-avb', setup / 'avb.key', '--key-ota', setup / 'ota.key',
-                       '--cert-ota', pinned_cert, '--pass-avb-env-var', 'WIREHELM_AVB_PASS',
-                       '--pass-ota-env-var', 'WIREHELM_OTA_PASS', '--prepatched', patched], work, signing_env)
-        secrets.clear()
-        signing_env.clear()
-        state(path, phase='verifying')
-        command(path, [avb, 'ota', 'verify', '--input', signed, '--cert-ota', pinned_cert,
-                       '--public-key-avb', pinned_avb], work, environment)
-        signed_info = metadata(signed)
-        if signed_info['post-build'] != plan['build'] or plan['device'] not in signed_info['pre-device'].split('|'):
-            raise ValueError('The signed OTA metadata does not match the selected source.')
-        if source.stat().st_size != plan['inputBytes'] or source.stat().st_mtime_ns != plan['inputMtime']:
-            raise ValueError('The source OTA changed during preparation.')
-        state(path, phase='checksum')
-        checksum = digest(signed, path)
-        check_cancel(path)
-        os.link(signed, output)
-        public_result = dict(sha256=checksum, bytes=output.stat().st_size, kmi=kmi)
-        state(path, phase='complete', error='', **public_result)
+        result = pipeline['prepare_bundle'](
+            plan, setup, source, work, output.name, config['sha256'], secrets,
+            lambda phase, **extra: state(path, phase=phase, **extra),
+            lambda file: digest(file, path),
+            lambda args, cwd, env: command(path, args, cwd, env),
+            lambda: check_cancel(path),
+        )
+        os.link(work / 'signed-ota.zip', output)
+        if plan.get('custotaTool'):
+            descriptor = output.with_name(output.stem + '.custota')
+            try:
+                staged = work / 'bundle'
+                staged.mkdir()
+                os.link(output, staged / output.name)
+                for name in [output.name + '.csig', plan['device'] + '.json']:
+                    os.link(work / name, staged / name)
+                staged.rename(descriptor)
+                result.update(bundle=descriptor.as_posix())
+            except OSError:
+                result['warning'] = 'Custota bundle could not be published. The verified ZIP is available.'
+        state(path, phase='complete', error='', **result)
     finally:
         secrets.clear()
         cleanup(work, folder, path.name)
@@ -346,10 +292,11 @@ def start(request):
         raise ValueError('Choose a ZIP filename without path separators or reserved characters.')
     if name.split('.')[0].upper() in {'CON', 'PRN', 'AUX', 'NUL', *['COM%d' % n for n in range(1, 10)], *['LPT%d' % n for n in range(1, 10)]}:
         raise ValueError('This output filename is reserved by Windows.')
-    if (folder / name).exists() or folder / name == Path(plan['input']):
+    if (folder / name).exists() or (plan.get('custotaTool') and (folder / (Path(name).stem + '.custota')).exists()) or folder / name == Path(plan['input']):
         raise ValueError('Choose a new output filename. Existing files cannot be overwritten.')
-    if shutil.disk_usage(folder).free < plan['inputBytes'] * 3 + 1024 * 1024 * 1024:
-        raise ValueError('Free at least three times the OTA size plus 1 GB on the output drive.')
+    multiplier = 6 if plan.get('custotaTool') else 3
+    if shutil.disk_usage(folder).free < plan['inputBytes'] * multiplier + 1024 * 1024 * 1024:
+        raise ValueError(f'Free at least {multiplier} times the OTA size plus 1 GiB on the output drive.')
     probe = folder / ('.wirehelm-ota-' + job_id + '.check')
     link = folder / ('.wirehelm-ota-' + job_id + '.link')
     try:
@@ -411,7 +358,9 @@ def main(request):
                     jobs.append(public_job(path))
                 except (OSError, ValueError):
                     pass
-        return dict(jobs=sorted(jobs, key=lambda j: j['createdAt'], reverse=True))
+        setup = Path('C:/avbroot-pixel10') if os.name == 'nt' else Path.home() / 'avbroot-pixel10'
+        return dict(defaultSetup=setup.as_posix(),
+                    jobs=sorted(jobs, key=lambda j: j['createdAt'], reverse=True))
     if action == 'cancel':
         path = job_path(request['id'])
         (path / 'cancel').touch()

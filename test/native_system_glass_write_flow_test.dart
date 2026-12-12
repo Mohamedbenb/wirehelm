@@ -42,7 +42,7 @@ void main() {
       ]) {
         expect(find.text(title), findsNothing);
       }
-      expect(find.text('Remote devices').hitTestable(), findsOneWidget);
+      expect(find.text('Remote devices'), findsNothing);
       final appManager = find.text('App manager');
       await tester.scrollUntilVisible(appManager, 160);
       expect(appManager, findsOneWidget);

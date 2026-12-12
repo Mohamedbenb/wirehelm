@@ -41,7 +41,13 @@ export QT_QPA_PLATFORM=wayland
     final response = await session.run(
       'sh -c ${desktopShellQuote(worker)}',
       input: utf8.encode('${jsonEncode(request)}\n'),
-      timeout: const Duration(seconds: 22),
+      timeout: Duration(
+        seconds: switch (request['action']) {
+          'preset' => 75,
+          'restore' || 'apply' || 'layout' => 45,
+          _ => 22,
+        },
+      ),
     );
     const marker = '__WIREHELM_SETTINGS__ ';
     for (final line in const LineSplitter().convert(

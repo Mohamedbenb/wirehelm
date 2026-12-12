@@ -4,8 +4,10 @@ from pathlib import Path
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 import gi
@@ -104,6 +106,74 @@ PASTE_KEYCODES = {"shift": 42, "Insert": 110}
 BUTTONS = {"left": 272, "right": 273, "middle": 274}
 
 
+def password_keycodes(keymap, layout, value):
+    """Resolve direct characters against the active layout before sending any keys."""
+    xkb = ctypes.CDLL("libxkbcommon.so.0")
+    pointer, uint = ctypes.c_void_p, ctypes.c_uint32
+
+    def bind(name, result, *arguments):
+        fn = getattr(xkb, f"xkb_{name}")
+        fn.argtypes, fn.restype = arguments, result
+        return fn
+
+    new_context = bind("context_new", pointer, ctypes.c_int)
+    free_context = bind("context_unref", None, pointer)
+    new_keymap = bind("keymap_new_from_string", pointer, pointer, ctypes.c_char_p, ctypes.c_int, ctypes.c_int)
+    free_keymap = bind("keymap_unref", None, pointer)
+    key_by_name = bind("keymap_key_by_name", uint, pointer, ctypes.c_char_p)
+    min_key = bind("keymap_min_keycode", uint, pointer)
+    max_key = bind("keymap_max_keycode", uint, pointer)
+    layout_count = bind("keymap_num_layouts", uint, pointer)
+    new_state = bind("state_new", pointer, pointer)
+    free_state = bind("state_unref", None, pointer)
+    update_mask = bind("state_update_mask", uint, pointer, uint, uint, uint, uint, uint, uint)
+    update_key = bind("state_update_key", uint, pointer, uint, ctypes.c_int)
+    key_character = bind("state_key_get_utf32", uint, pointer, uint)
+
+    context = new_context(0)
+    if not context:
+        raise AdministratorPromptError("Could not initialize the PC keyboard map.")
+    try:
+        active_map = new_keymap(context, keymap, 1, 0)
+        if not active_map:
+            raise AdministratorPromptError("Could not read the PC keyboard map.")
+        try:
+            if not 0 <= layout < layout_count(active_map):
+                raise AdministratorPromptError("The PC keyboard layout changed. Verify again.")
+            # Prefer keys that work without modifiers, then Shift or AltGr.
+            shift = key_by_name(active_map, b"LFSH")
+            altgr = key_by_name(active_map, b"RALT")
+            needed = set(map(ord, value + "\r"))
+            found = {}
+            for modifiers in ((), (shift,), (altgr,), (shift, altgr)):
+                if any(key < 8 for key in modifiers):
+                    continue
+                state = new_state(active_map)
+                if not state:
+                    raise AdministratorPromptError("Could not read the PC keyboard layout.")
+                try:
+                    update_mask(state, 0, 0, 0, 0, 0, layout)
+                    for key in modifiers:
+                        update_key(state, key, 1)
+                    # Avoid telephony keys that also resolve to digits but are not
+                    # delivered as ordinary text by desktop password fields.
+                    for key in range(max(8, min_key(active_map)), min(127, max_key(active_map)) + 1):
+                        char = key_character(state, key)
+                        if char in needed:
+                            found.setdefault(char, tuple(code - 8 for code in (*modifiers, key)))
+                finally:
+                    free_state(state)
+            if not needed <= found.keys():
+                raise AdministratorPromptError(
+                    "This password contains a character the active PC keyboard layout cannot type directly."
+                )
+            return [found[ord(char)] for char in value + "\r"]
+        finally:
+            free_keymap(active_map)
+    finally:
+        free_context(context)
+
+
 def options(**values):
     return {key: GLib.Variant(sig, value) for key, (sig, value) in values.items()}
 
@@ -143,8 +213,6 @@ class Desktop:
         self.keymap = ctypes.CDLL("libxkbcommon.so.0")
         self.keymap.xkb_keysym_from_name.argtypes = (ctypes.c_char_p, ctypes.c_int)
         self.keymap.xkb_keysym_from_name.restype = ctypes.c_uint32
-        self.keymap.xkb_utf32_to_keysym.argtypes = (ctypes.c_uint32,)
-        self.keymap.xkb_utf32_to_keysym.restype = ctypes.c_uint32
 
     def call(self, interface, method, signature, args, path=ROOT):
         return self.bus.call_sync(
@@ -260,6 +328,38 @@ class Desktop:
         except (GLib.Error, OSError):
             raise AdministratorPromptError("Could not check which KDE window is focused.") from None
 
+    def administrator_keycodes(self, value):
+        try:
+            (layout,) = self.bus.call_sync(
+                "org.kde.keyboard", "/Layouts", "org.kde.KeyboardLayouts", "getLayout",
+                None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None,
+            ).unpack()
+            keymap = subprocess.check_output(
+                ["xkbcli", "dump-keymap-wayland", "--raw"],
+                stderr=subprocess.DEVNULL, timeout=5,
+            )
+        except (GLib.Error, OSError, subprocess.SubprocessError):
+            raise AdministratorPromptError(
+                "Could not read the active Plasma keyboard layout. Check that xkbcli is installed on the PC."
+            ) from None
+        return password_keycodes(keymap, layout, value)
+
+    def send_administrator_keys(self, keys):
+        held = []
+        try:
+            for key in keys:
+                self.notify("NotifyKeyboardKeycode", "iu", key, 1)
+                held.append(key)
+                time.sleep(0.04)
+        finally:
+            for key in reversed(held):
+                try:
+                    self.notify("NotifyKeyboardKeycode", "iu", key, 0)
+                except GLib.Error:
+                    self.stop()
+                    raise
+                time.sleep(0.025)
+
     def keyboard(self, event):
         if event.get("verifyAdministratorPrompt") is True:
             self.administrator_window = self.check_administrator_window()
@@ -271,17 +371,16 @@ class Desktop:
             if (not isinstance(value, str) or not 1 <= len(value) <= 256
                     or any(not (char == " " or char.isprintable()) for char in value)):
                 raise ValueError("Unsupported password input.")
-            symbols = [self.keymap.xkb_utf32_to_keysym(ord(char)) for char in value]
-            if not all(symbols):
-                raise ValueError("Unsupported password input.")
             if not target or self.check_administrator_window() != target:
                 raise AdministratorPromptError("The KDE administrator prompt changed. Verify it again.")
-            for symbol in symbols:
-                self.notify("NotifyKeyboardKeysym", "iu", symbol, 1)
-                self.notify("NotifyKeyboardKeysym", "iu", symbol, 0)
+            *characters, enter = self.administrator_keycodes(value)
+            for keys in characters:
+                if self.check_administrator_window() != target:
+                    raise AdministratorPromptError("The KDE administrator prompt lost focus while typing.")
+                self.send_administrator_keys(keys)
             if self.check_administrator_window() != target:
                 raise AdministratorPromptError("The KDE administrator prompt lost focus before Enter.")
-            self.chord("Return")
+            self.send_administrator_keys(enter)
         elif "text" in event:
             value = event["text"]
             if not isinstance(value, str) or not value or len(value.encode()) > 16384 or "\0" in value:

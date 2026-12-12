@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 BRIDGE = Path(__file__).resolve().parents[1] / "scripts/firefox-private-session/bridge.py"
 spec = importlib.util.spec_from_file_location("firefox_private_bridge", BRIDGE)
@@ -19,8 +20,94 @@ spec.loader.exec_module(bridge)
 
 
 class FirefoxPrivateTabsTest(unittest.TestCase):
+    def test_counts_without_key_or_capture(self):
+        for items in [[], [{"id": 5, "tabCount": 2}], [{"id": 1, "tabCount": 1}, {"id": 5, "tabCount": 2}]]:
+            reply = {"status": "windows", "windows": [dict(x, url="private") for x in items]}
+            with patch.object(bridge, "exchange", return_value=reply) as call:
+                result = bridge.handle({"action": "windows"}, None, None)
+                self.assertEqual(result, {"status": "windows", "windows": items})
+                call.assert_called_once_with(None, None, {"action": "windows"})
+        self.assertEqual(bridge.window_counts({"status":"windows", "windows":items*2}), {"status":"failed"})
+
+    def test_mixed_counts_sanitize_both_groups_and_advertise_capabilities(self):
+        reply = {
+            "status": "windows",
+            "windows": [{"id": 7, "tabCount": 2, "title": "ignored"}],
+            "regularWindows": [{"id": 8, "tabCount": 4, "url": "ignored"}],
+            "protocol": {"version": 1, "linkScopes": ["regular", "private", "unknown"]},
+        }
+        self.assertEqual(bridge.window_counts(reply), {
+            "status": "windows", "windows": [{"id": 7, "tabCount": 2}],
+            "regularWindows": [{"id": 8, "tabCount": 4}],
+            "protocol": {"version": 1, "linkScopes": ["regular", "private"]},
+        })
+        self.assertEqual(bridge.window_counts(reply | {"regularWindows": reply["windows"]}),
+                         {"status": "failed"})
+        self.assertEqual(bridge.open_tab_request({"url": "https://example.test", "scope": "regular"}),
+                         {"action": "openScopedTab", "url": "https://example.test", "scope": "regular"})
+
+    def test_open_tab_returns_status_only_without_reading_the_vault(self):
+        request = {"action": "open_tab", "url": "https://example.test/search?q=" + "x" * 20000,
+                   "windowId": 2, "expectedCount": 3}
+        with patch.object(bridge, "exchange", return_value={"status": "tab_opened", "url": "private"}) as call:
+            self.assertEqual(bridge.handle(request, None, None), {"status": "tab_opened"})
+            call.assert_called_once_with(None, None, request | {"action": "openTab"})
+        for url in ["file:///tmp/private", "javascript:alert(1)", "https://name:secret@example.test/"]:
+            with self.assertRaisesRegex(bridge.StatusError, "invalid_link"):
+                bridge.open_tab_request(request | {"url": url})
+        with self.assertRaisesRegex(bridge.StatusError, "invalid_link"):
+            bridge.open_tab_request(request | {"url": "https://example.test/" + "x" * bridge.MAX_LINK_BYTES})
+
+    def test_regular_backup_stays_separate_and_restores_only_in_regular_mode(self):
+        password = bytes(range(32))
+        wire_key = base64.b64encode(password).decode()
+        session = {"urls": ["https://example.test"], "active": 0}
+        save = {
+            "action": "sessions", "operation": "save_regular", "password": wire_key,
+            "windowId": 4, "expectedCount": 1,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(bridge, "snapshot_file", return_value=Path(folder) / "legacy.enc"):
+                bridge.session_library("save", {}, password, session)
+                with patch.object(bridge, "exchange", return_value={
+                    "status": "captured", "session": session,
+                }) as call:
+                    reply = bridge.handle(save, None, None)
+                    call.assert_called_once_with(None, None, {
+                        "action": "saveRegular", "windowId": 4, "expectedCount": 1,
+                    })
+                regular, private = reply["sessions"]
+                self.assertEqual(regular["scope"], "regular")
+                self.assertNotIn("scope", private)
+                self.assertNotIn("urls", regular)
+                request = save | {"operation": "restore_regular", "id": regular["id"]}
+                with patch.object(bridge, "exchange", return_value={"status": "restored"}) as call:
+                    self.assertEqual(bridge.handle(request, None, None), {"status": "restored"})
+                    call.assert_called_once_with(None, None, {"action": "restoreRegular", "session": session})
+                with patch.object(bridge, "exchange") as call:
+                    with self.assertRaisesRegex(bridge.StatusError, "addon_update"):
+                        bridge.handle(request | {"operation": "restore"}, None, None)
+                    call.assert_not_called()
+
+    def test_failed_save_never_requests_window_close(self):
+        request = {
+            "action": "sessions",
+            "operation": "save",
+            "password": base64.b64encode(bytes(range(32))).decode(),
+            "closeAfterSave": True,
+        }
+        with (patch.object(bridge, "capture", return_value={
+                  "status": "captured", "session": {}, "closeToken": "token",
+              }),
+              patch.object(bridge, "session_library", side_effect=OSError("disk full")),
+              patch.object(bridge, "close_saved_window") as close):
+            with self.assertRaises(OSError):
+                bridge.handle(request, None, None)
+            close.assert_not_called()
+
     def test_backup_survives_native_host_restart_without_disclosing_urls(self):
         synthetic = {"urls": ["https://example.test/search?q=synthetic-query", "about:blank"], "active": 1}
+        legacy_snapshot = {"urls": ["https://example.test/legacy"], "active": 0}
         password = b"synthetic test passphrase"
         biometric_key = base64.b64encode(bytes(range(32)))
         with tempfile.TemporaryDirectory() as folder:
@@ -85,7 +172,7 @@ class FirefoxPrivateTabsTest(unittest.TestCase):
             biometric = command("save-biometric", biometric_key)
             self.assertTrue(select.select([host.stdout], [], [], 4)[0])
             self.assertEqual(bridge.read_frame(host.stdout), {"action": "save"})
-            bridge.write_frame(host.stdin, {"status": "captured", "session": synthetic})
+            bridge.write_frame(host.stdin, {"status": "captured", "session": legacy_snapshot})
             self.assertEqual(response(biometric), b"saved\n")
             self.assertTrue(archive.with_name("firefox-private-tabs-biometric.enc").exists())
             self.assertEqual(archive.read_bytes(), encrypted)
@@ -120,6 +207,50 @@ class FirefoxPrivateTabsTest(unittest.TestCase):
             self.assertNotIn(b"synthetic-query", vault.read_bytes())
             self.assertEqual(vault.stat().st_mode & 0o777, 0o600)
 
+            matching = library("save", name="Duplicate", closeAfterSave=True)
+            self.assertTrue(select.select([host.stdout], [], [], 4)[0])
+            self.assertEqual(bridge.read_frame(host.stdout), {"action": "save", "closeAfterSave": True})
+            bridge.write_frame(host.stdin, {"status": "captured", "session": synthetic | {"active": 0},
+                                           "closeToken": "synthetic-window-token"})
+            self.assertTrue(select.select([host.stdout], [], [], 4)[0])
+            self.assertEqual(bridge.read_frame(host.stdout),
+                             {"action": "closeSavedWindow", "token": "synthetic-window-token"})
+            bridge.write_frame(host.stdin, {"status": "closed"})
+            self.assertEqual(json.loads(response(matching)), {
+                "status": "already_saved", "closeStatus": "closed", "sessions": [newer, older, legacy],
+            })
+
+            choosing = library("save", chooseWindow=True)
+            self.assertTrue(select.select([host.stdout], [], [], 4)[0])
+            self.assertEqual(bridge.read_frame(host.stdout), {"action": "save", "chooseWindow": True})
+            windows = [{"id": 3, "tabCount": 1}, {"id": 8, "tabCount": 9}]
+            bridge.write_frame(host.stdin, {"status": "choose_private_window",
+                                           "windows": [windows[0] | {"title": "Synthetic"}, windows[1]]})
+            self.assertEqual(json.loads(response(choosing)),
+                             {"status": "choose_private_window", "windows": windows})
+
+            matching_legacy = library("save")
+            self.assertTrue(select.select([host.stdout], [], [], 4)[0])
+            self.assertEqual(bridge.read_frame(host.stdout), {"action": "save"})
+            bridge.write_frame(host.stdin, {"status": "captured", "session": legacy_snapshot})
+            self.assertEqual(json.loads(response(matching_legacy)), {
+                "status": "already_saved", "sessions": [newer, older, legacy],
+            })
+
+            fresh = {"urls": ["https://example.test/fresh"], "active": 0}
+            saving = library("save", name="Save and close", closeAfterSave=True)
+            self.assertTrue(select.select([host.stdout], [], [], 4)[0])
+            self.assertEqual(bridge.read_frame(host.stdout), {"action": "save", "closeAfterSave": True})
+            bridge.write_frame(host.stdin, {"status": "captured", "session": fresh, "closeToken": "new-token"})
+            self.assertTrue(select.select([host.stdout], [], [], 4)[0])
+            self.assertEqual(bridge.read_frame(host.stdout), {"action": "closeSavedWindow", "token": "new-token"})
+            self.assertEqual(bridge.load_encrypted(vault, bytes(range(32)), bridge.MAX_VAULT)[0]["session"], fresh)
+            bridge.write_frame(host.stdin, {"status": "window_changed"})
+            saved = json.loads(response(saving))
+            self.assertEqual((saved["status"], saved["closeStatus"]), ("saved", "window_changed"))
+            self.assertEqual(json.loads(response(library("delete", id=saved["sessions"][0]["id"])))["status"],
+                             "deleted")
+
             older["name"] = "Renamed earlier backup"
             renamed = json.loads(response(library("rename", id=older["id"], name=older["name"])))
             self.assertEqual(renamed, {"status": "renamed", "sessions": [newer, older, legacy]})
@@ -143,7 +274,7 @@ class FirefoxPrivateTabsTest(unittest.TestCase):
 
             restoring = command("restore-biometric", biometric_key)
             self.assertTrue(select.select([host.stdout], [], [], 4)[0])
-            self.assertEqual(bridge.read_frame(host.stdout), {"action": "restore", "session": synthetic})
+            self.assertEqual(bridge.read_frame(host.stdout), {"action": "restore", "session": legacy_snapshot})
             bridge.write_frame(host.stdin, {"status": "restored"})
             self.assertEqual(response(restoring), b"restored\n")
             host.stdin.close()

@@ -25,6 +25,7 @@ class SftpScreen extends StatefulWidget {
   final SshSession session;
   final List<Device> peerDevices;
   final String initialPath;
+  final ({String filename, String sha256, int size})? initialDownload;
   final bool selectDirectory;
   final bool selectFile;
   final String? fileExtension;
@@ -39,11 +40,13 @@ class SftpScreen extends StatefulWidget {
     required this.session,
     this.peerDevices = const [],
     this.initialPath = '.',
+    this.initialDownload,
     this.selectDirectory = false,
     this.selectFile = false,
     this.fileExtension,
     this.readFolder,
   }) : assert(!selectDirectory || !selectFile),
+       assert(initialDownload == null || (!selectDirectory && !selectFile)),
        assert(fileExtension == null || selectFile),
        assert(readFolder == null || selectFile);
   @override
@@ -62,6 +65,7 @@ class _SftpScreenState extends State<SftpScreen> {
   final TextEditingController _search = TextEditingController();
   bool _searching = false;
   bool _busy = false;
+  bool _initialDownloadQueued = false;
   List<SftpName> get _visibleEntries {
     final query = _search.text.trim().toLowerCase();
     if (query.isEmpty) return _entries;
@@ -309,6 +313,27 @@ class _SftpScreenState extends State<SftpScreen> {
           _entries = entries;
           _path = listing.path;
         });
+        final download = widget.initialDownload;
+        if (download != null &&
+            !_initialDownloadQueued &&
+            path == widget.initialPath) {
+          final found = entries.any(
+            (entry) =>
+                entry.filename == download.filename && !entry.attr.isDirectory,
+          );
+          if (found) {
+            _initialDownloadQueued = true;
+            _downloadFile(
+              download.filename,
+              expectedSha256: download.sha256,
+              expectedSize: download.size,
+            );
+          } else {
+            setState(
+              () => _message = 'The prepared OTA was not found in this folder.',
+            );
+          }
+        }
       }
     } catch (e) {
       if (mounted && fallbackToHome && _sftp != null && path != _home) {
@@ -374,7 +399,11 @@ class _SftpScreenState extends State<SftpScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${t.state.name} · ${formatFileSize(t.bytes)}${t.total == null ? '' : ' / ${formatFileSize(t.total)}'} · ${formatFileSize(t.bytesPerSecond)}/s',
+                          '${t.verifying
+                              ? 'Verifying SHA-256'
+                              : t.state == TransferState.cancelled && t.discardPartial != null
+                              ? 'Paused'
+                              : t.state.name} · ${formatFileSize(t.bytes)}${t.total == null ? '' : ' / ${formatFileSize(t.total)}'} · ${formatFileSize(t.bytesPerSecond)}/s',
                         ),
                         if (t.state == TransferState.running)
                           LinearProgressIndicator(
@@ -389,23 +418,59 @@ class _SftpScreenState extends State<SftpScreen> {
                         t.state == TransferState.queued ||
                             t.state == TransferState.running
                         ? IconButton(
-                            tooltip: 'Cancel transfer',
-                            icon: const Icon(Icons.close),
-                            onPressed: t.cancel,
+                            tooltip: t.discardPartial == null
+                                ? 'Cancel transfer'
+                                : 'Pause download',
+                            icon: Icon(
+                              t.discardPartial == null
+                                  ? Icons.close
+                                  : Icons.pause,
+                            ),
+                            onPressed: t.verifying ? null : t.cancel,
                           )
                         : t.state == TransferState.failed ||
                               t.state == TransferState.cancelled
-                        ? IconButton(
-                            tooltip: 'Retry transfer',
-                            icon: const Icon(Icons.refresh),
-                            onPressed: () => _queue.retry(t),
-                          )
+                        ? _retryDownload(t)
                         : const Icon(Icons.check_circle_outline),
                   ),
                 )
                 .toList(),
           ),
   );
+
+  Widget _retryDownload(FileTransfer transfer) {
+    final discard = transfer.discardPartial;
+    return Wrap(
+      children: [
+        if (discard != null)
+          IconButton(
+            tooltip: 'Discard partial download',
+            icon: const Icon(Icons.delete_outline),
+            onPressed: () async {
+              try {
+                await discard();
+                transfer.progress(0);
+                if (mounted) {
+                  setState(() => _message = 'Partial download discarded.');
+                }
+              } catch (error) {
+                if (mounted) {
+                  setState(
+                    () => _message = 'Could not discard download: $error',
+                  );
+                }
+              }
+            },
+          ),
+        IconButton(
+          tooltip: discard == null ? 'Retry transfer' : 'Resume download',
+          icon: Icon(discard == null ? Icons.refresh : Icons.play_arrow),
+          onPressed: () => _queue.retry(transfer),
+        ),
+      ],
+    );
+  }
+
   Future<String?> _ask(String title, String label, String initial) async {
     final c = TextEditingController(text: initial);
     final value = await showDialog<String>(
@@ -434,34 +499,79 @@ class _SftpScreenState extends State<SftpScreen> {
     return value;
   }
 
+  void _downloadFile(
+    String filename, {
+    String? expectedSha256,
+    int? expectedSize,
+  }) {
+    final source = _childPath(filename);
+    final sftp = _sftp!;
+    final task = FileTransfer(
+      'Download $filename',
+      (t) async {
+        final f = await _openResource(
+          sftp.open(source),
+          (file) => file.close(),
+        );
+        try {
+          final attrs = await f.stat().timeout(const Duration(seconds: 20));
+          t.total = attrs.size;
+          Stream<Uint8List> read(int offset) => f
+              .read(
+                offset: offset,
+                chunkSize: 64 * 1024,
+                maxPendingRequests: 16,
+              )
+              .timeout(const Duration(seconds: 30));
+          if (expectedSha256 != null && expectedSize != null) {
+            if (attrs.size != expectedSize) {
+              throw StateError('The file size differs from the prepared OTA.');
+            }
+            await DownloadStore.saveResumable(
+              filename,
+              (offset) {
+                t.resumeOffset = offset;
+                t.progress(offset);
+                return offset == expectedSize
+                    ? const Stream.empty()
+                    : read(offset);
+              },
+              size: expectedSize,
+              sha256: expectedSha256,
+              modified: attrs.modifyTime,
+              onProgress: t.progress,
+              cancelled: () => t.cancelled,
+              onVerify: () {
+                t.verifying = true;
+                t.progress(t.bytes);
+              },
+            );
+          } else {
+            await DownloadStore.save(
+              filename,
+              read(0),
+              onProgress: t.progress,
+              expectedBytes: t.total,
+              cancelled: () => t.cancelled,
+            );
+          }
+        } finally {
+          t.verifying = false;
+          await f.close();
+        }
+      },
+      discardPartial: expectedSha256 == null
+          ? null
+          : () => DownloadStore.discardPartial(expectedSha256),
+    );
+    _queue.add(task);
+    setState(() => _showTransfers = true);
+  }
+
   Future<void> _fileAction(SftpName entry, String action) async {
     final source = '$_path/${entry.filename}';
     if (action == 'download') {
-      final sftp = _sftp!;
-      final task = FileTransfer('Download ${entry.filename}', (t) async {
-        final f = await sftp.open(source).timeout(const Duration(seconds: 20));
-        try {
-          t.total = (await f.stat()).size;
-          await DownloadStore.save(
-            entry.filename,
-            f
-                .read(chunkSize: 64 * 1024, maxPendingRequests: 16)
-                .timeout(const Duration(seconds: 30))
-                .map((chunk) {
-                  if (t.cancelled) throw StateError('Transfer cancelled');
-                  return chunk;
-                }),
-            onProgress: t.progress,
-          );
-          if (t.total != null && t.bytes != t.total) {
-            throw StateError('Incomplete download');
-          }
-        } finally {
-          await f.close();
-        }
-      });
-      _queue.add(task);
-      setState(() => _showTransfers = true);
+      _downloadFile(entry.filename);
       return;
     }
     if (action == 'copy') {
@@ -865,9 +975,9 @@ class _SftpScreenState extends State<SftpScreen> {
       final leave = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Cancel pending transfers?'),
+          title: const Text('Leave active transfers?'),
           content: const Text(
-            'Leaving this file manager cancels its running and queued transfers.',
+            'Leaving pauses OTA downloads and cancels other running or queued transfers.',
           ),
           actions: [
             TextButton(
@@ -876,15 +986,13 @@ class _SftpScreenState extends State<SftpScreen> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Cancel and leave'),
+              child: const Text('Leave'),
             ),
           ],
         ),
       );
       if (leave == true && mounted) {
-        setState(
-          () => _message = 'Cancelling transfers and cleaning partial files…',
-        );
+        setState(() => _message = 'Finishing transfer cleanup…');
         await _queue.cancelAll();
         if (!mounted) return;
         setState(() => _leaving = true);

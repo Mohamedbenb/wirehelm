@@ -9,6 +9,9 @@ public class FeaturePolicyTest {
         assertTrue(FeaturePolicy.supported(37, FeaturePolicy.CP4A_FINGERPRINT));
         assertFalse(FeaturePolicy.supported(36, FeaturePolicy.CP4A_FINGERPRINT));
         assertFalse(FeaturePolicy.supported(37, FeaturePolicy.CP4A_FINGERPRINT.replace("16581829", "16581830")));
+        assertTrue(FeaturePolicy.supported(37, FeaturePolicy.CP4A_DECEMBER_FINGERPRINT));
+        assertFalse(FeaturePolicy.supported(36, FeaturePolicy.CP4A_DECEMBER_FINGERPRINT));
+        assertFalse(FeaturePolicy.supported(37, FeaturePolicy.CP4A_DECEMBER_FINGERPRINT.replace("16940461", "16940462")));
         assertFalse(FeaturePolicy.supported(37, null));
     }
     @Test public void hookPresenceRequiresTheReportedProcessInTheSameBoot() {

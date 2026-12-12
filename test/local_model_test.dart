@@ -1,17 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:dartssh2/src/ssh_channel.dart'
     show SSHChannel; // ignore: implementation_imports
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_control/screens/local_model_screen.dart';
 import 'package:remote_control/services/local_model.dart';
 import 'package:remote_control/services/local_model_chat.dart';
+import 'package:remote_control/services/open_code.dart';
 import 'package:remote_control/models/device.dart';
 import 'package:remote_control/ssh/ssh_session.dart';
 
@@ -80,6 +81,17 @@ class _ConnectedDevice extends SshSession {
         }),
       ),
     );
+  }
+}
+
+class _OpenCodeDevice extends _ConnectedDevice {
+  _OpenCodeDevice() : super('open-code-pc');
+  String? command;
+
+  @override
+  Future<SSHSession> openShell({String? command}) async {
+    this.command = command;
+    throw StateError('Fixture terminal closed after checking the command.');
   }
 }
 
@@ -219,6 +231,86 @@ void main() {
       expect(samePc.busy, isFalse);
     },
   );
+  test('compaction keeps the transcript and sends its saved summary with recent turns', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final session = _ConnectedDevice('compact');
+    final chat = LocalModelChat(session.deviceId);
+    await chat.initialized;
+    chat.messages.addAll([
+      (role: 'user', content: 'Old project instructions'),
+      (role: 'assistant', content: 'Old response with extra detail'),
+      (role: 'user', content: 'Review this.\n\nFile: notes.txt\nExact text'),
+      (role: 'assistant', content: 'Reviewed the file'),
+      (role: 'user', content: 'Keep the heading'),
+      (role: 'assistant', content: 'The heading stays'),
+    ]);
+    await chat.setRemember(true);
+    final pending = chat.compact(session);
+    await Future<void>.delayed(Duration.zero);
+    final compact = _Session(
+      utf8.encode('{"message":{"content":"Project summary"},"done":true}'),
+    );
+    session.client.opens.single.complete(compact);
+    expect(await pending, isTrue);
+    final summaryRequest = jsonDecode(utf8.decode(compact.input));
+    expect(summaryRequest['think'], isFalse);
+    expect(summaryRequest['messages'].last['content'], contains('Old project'));
+    expect(
+      summaryRequest['messages'].last['content'],
+      isNot(contains('notes.txt')),
+    );
+    expect(chat.messages.length, 6);
+    await Future<void>.delayed(Duration.zero);
+    final reopened = LocalModelChat(session.deviceId);
+    await reopened.initialized;
+    expect(reopened.compactedMessages, 2);
+    expect(reopened.messages, chat.messages);
+    reopened.draft = 'Continue';
+    final next = reopened.send(session);
+    await Future<void>.delayed(Duration.zero);
+    final answer = _Session(
+      utf8.encode('{"message":{"content":"Continuing"},"done":true}'),
+    );
+    session.client.opens.last.complete(answer);
+    await next;
+    final body = jsonDecode(utf8.decode(answer.input));
+    final turns = body['messages'] as List;
+    expect(turns.first['content'], contains('Project summary'));
+    expect(turns[1]['content'], contains('File: notes.txt\nExact text'));
+    expect(turns.last['content'], 'Continue');
+    expect(turns.toString(), isNot(contains('Old project instructions')));
+  });
+  test(
+    'canceling auto-compaction keeps the unsent draft and original history',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final session = _ConnectedDevice('auto-compact');
+      final chat = LocalModelChat(session.deviceId);
+      await chat.initialized;
+      await chat.setAutoCompact(true);
+      await chat.setBudget(4096);
+      for (var i = 0; i < 3; i++) {
+        chat.messages.addAll([
+          (role: 'user', content: 'Question $i ${'x' * 1200}'),
+          (role: 'assistant', content: 'Answer $i ${'y' * 1200}'),
+        ]);
+      }
+      chat.draft = 'Unsent follow-up';
+      final pending = chat.send(session);
+      await Future<void>.delayed(Duration.zero);
+      expect(chat.compacting, isTrue);
+      chat.stop();
+      session.client.opens.single.complete(
+        _Session(utf8.encode('{"message":{"content":"Late"},"done":true}')),
+      );
+      await pending;
+      expect(chat.compactedMessages, 0);
+      expect(chat.messages.length, 6);
+      expect(chat.draft, 'Unsent follow-up');
+      expect(chat.busy, isFalse);
+    },
+  );
   test(
     'opt-in history survives reopening and disabling it removes the saved copy',
     () async {
@@ -242,6 +334,109 @@ void main() {
       expect(reopened.messages.single.content, 'selected excerpt');
     },
   );
+  testWidgets(
+    'OpenCode launches a dedicated SSH terminal for the chosen PC folder',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final session = _OpenCodeDevice();
+      addTearDown(session.dispose);
+      const device = Device(
+        id: 'open-code-pc',
+        name: 'PC',
+        host: 'localhost',
+        port: 22,
+        username: 'test',
+        shellStyle: 'linux',
+        commands: [],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LocalModelScreen(
+            deviceId: device.id,
+            deviceName: device.name,
+            device: device,
+            session: session,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OpenCode'));
+      await tester.pumpAndSettle();
+      final project = find.widgetWithText(
+        TextFormField,
+        'Project folder on the PC',
+      );
+      await tester.enterText(project, 'relative');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Enter an absolute path or a path starting with ~/.'),
+        findsOneWidget,
+      );
+      expect(session.command, isNull);
+      await tester.enterText(project, '~/Projects/Test project');
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(session.command, openCodeCommand('~/Projects/Test project'));
+      expect(session.existingTerminal, isNull);
+      expect(
+        (await SharedPreferences.getInstance()).getString(
+          'openCode.directory.${device.id}',
+        ),
+        '~/Projects/Test project',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('text files are inserted into the draft without sending', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = _ConnectedDevice('pc-text-file');
+    addTearDown(session.dispose);
+    const channel = MethodChannel('remote_control/uploads');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var tooLarge = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'pick') {
+        return {'uri': 'content://example/notes', 'name': 'notes.txt'};
+      }
+      expect(call.method, 'readTextFile');
+      expect(call.arguments, {'uri': 'content://example/notes'});
+      if (tooLarge) throw PlatformException(code: 'TEXT_FILE_TOO_LARGE');
+      return utf8.encode('Line 1\nRésumé');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LocalModelScreen(
+          deviceId: session.deviceId,
+          deviceName: 'PC',
+          session: session,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    final insert = find.byTooltip('Insert text file');
+    await tester.enterText(field, 'Summarize this.');
+    await tester.tap(insert);
+    await tester.pumpAndSettle();
+    const expected = 'Summarize this.\n\nFile: notes.txt\nLine 1\nRésumé';
+    expect(tester.widget<TextField>(field).controller!.text, expected);
+    expect(session.client.opens, isEmpty);
+    tooLarge = true;
+    await tester.tap(insert);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Choose a text file of 32 KiB or smaller.'),
+      findsOneWidget,
+    );
+    expect(tester.widget<TextField>(field).controller!.text, expected);
+  });
+
   testWidgets(
     'terminal selection is a draft; Markdown code returns to the composer',
     (tester) async {

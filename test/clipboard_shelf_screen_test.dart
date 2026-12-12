@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_control/customization/local_customization.dart';
+import 'package:remote_control/screens/pc_clipboard_screen.dart';
 import 'package:remote_control/models/device.dart';
 import 'package:remote_control/screens/clipboard_shelf_screen.dart';
 import 'package:remote_control/services/device_storage.dart';
@@ -41,6 +42,30 @@ class _ConnectedShelfSession extends Fake implements SshSession {
   String get authenticatedUsername => _pc.username;
   @override
   String get hostKeyIdentity => 'verified';
+
+  var reads = 0;
+  static final textId = '1' * 64;
+  static final imageId = '2' * 64;
+
+  @override
+  Future<Uint8List> run(
+    String command, {
+    Uint8List? input,
+    Duration? timeout,
+  }) async {
+    reads++;
+    if (command.endsWith("'$textId'")) {
+      return utf8.encode(jsonEncode({'text': 'Complete remote note'}));
+    }
+    return utf8.encode(
+      jsonEncode({
+        'entries': [
+          {'id': textId, 'preview': 'Remote note', 'kind': 'text'},
+          {'id': imageId, 'preview': '▨ 200x100', 'kind': 'image'},
+        ],
+      }),
+    );
+  }
 }
 
 void main() {
@@ -102,6 +127,32 @@ void main() {
     () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(LocalCustomization.channel, null),
   );
+  testWidgets('PC history lists all returned entries and opens text by ID', (
+    t,
+  ) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final session = _ConnectedShelfSession();
+    await t.pumpWidget(
+      MaterialApp(
+        home: PcClipboardScreen(device: _pc, session: session),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(session.reads, 1);
+    expect(find.text('Remote note'), findsOneWidget);
+    expect(find.text('▨ 200x100'), findsOneWidget);
+    expect(find.byTooltip('Copy to phone'), findsOneWidget);
+    await t.tap(find.text('Remote note'));
+    await t.pumpAndSettle();
+    expect(find.text('Complete remote note'), findsOneWidget);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pump();
+    await t.pump(const Duration(seconds: 12));
+    expect(session.reads, 2);
+    expect(find.text('Complete remote note'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  });
   testWidgets('capture is explicit and saved clips can be copied', (t) async {
     await t.pumpWidget(const MaterialApp(home: ClipboardShelfScreen()));
     await t.pumpAndSettle();

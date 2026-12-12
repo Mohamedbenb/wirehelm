@@ -18,6 +18,7 @@ class DeviceCard extends StatelessWidget {
   final VoidCallback onInstallIdentity;
   final VoidCallback? onDisconnect;
   final VoidCallback onDelete;
+  final VoidCallback? onArchive;
 
   const DeviceCard({
     super.key,
@@ -32,6 +33,7 @@ class DeviceCard extends StatelessWidget {
     required this.onInstallIdentity,
     this.onDisconnect,
     required this.onDelete,
+    this.onArchive,
   });
 
   @override
@@ -129,6 +131,9 @@ class DeviceCard extends StatelessWidget {
                                 ?.call();
                             break;
 
+                          case 'archive':
+                            onArchive?.call();
+                            break;
                           case 'delete':
                             onDelete();
                             break;
@@ -139,6 +144,17 @@ class DeviceCard extends StatelessWidget {
                         context,
                       ) {
                         return [
+                          if (onArchive != null)
+                            const PopupMenuItem(
+                              value: 'archive',
+                              child: Row(
+                                children: [
+                                  Icon(Icons.archive_outlined),
+                                  SizedBox(width: 12),
+                                  Text('Archive'),
+                                ],
+                              ),
+                            ),
                           const PopupMenuItem(
                             value:
                                 'edit',

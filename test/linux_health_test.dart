@@ -292,6 +292,13 @@ __RC_LINUX_HEALTH__\tthrottled\t0x50001
     await tester.tap(open.hitTestable());
     await tester.pumpAndSettle();
     expect(session.steps, ['wake', 'probe', 'connect']);
+    final history = find.text('Run history');
+    await tester.ensureVisible(history);
+    await tester.pumpAndSettle();
+    await tester.tap(history);
+    await tester.pumpAndSettle();
+    expect(find.text('Connect over SSH · failed'), findsOneWidget);
+    expect(find.textContaining('Open desktop · '), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     session.dispose();

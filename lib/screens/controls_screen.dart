@@ -2,6 +2,10 @@ import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
+import 'infrastructure_screen.dart';
+import '../services/infrastructure.dart';
+
 import 'package:flutter/services.dart';
 
 import 'add_command_screen.dart';
@@ -31,6 +35,7 @@ import 'performance_screen.dart';
 import 'remote_screenshot_screen.dart';
 import 'administrator_prompt_screen.dart';
 import 'private_firefox_tabs_screen.dart';
+import 'pc_clipboard_screen.dart';
 import 'remote_desktop_screen.dart';
 import 'linux_health_screen.dart';
 import 'plasma_display_screen.dart';
@@ -1283,6 +1288,7 @@ class _ControlsScreenState extends State<ControlsScreen>
       'administrator_prompts',
       'administrator_password',
       'private_firefox_tabs',
+      'pc_clipboard',
       'keyboard',
       'files',
       'remote_downloads',
@@ -1380,6 +1386,9 @@ class _ControlsScreenState extends State<ControlsScreen>
               device: _device,
               session: _session,
             );
+          case 'pc_clipboard':
+            if (_device.commandProfile != 'cachyos') return;
+            screen = PcClipboardScreen(device: _device, session: _session);
           case 'keyboard':
             screen = RemoteKeyboardScreen(device: _device, session: _session);
           case 'media':
@@ -1387,6 +1396,11 @@ class _ControlsScreenState extends State<ControlsScreen>
           case 'smart_bulb':
             if (!_isLinuxDevice) return;
             screen = SmartBulbScreen(bulb: SmartBulb(_device, _session));
+          case 'infrastructure':
+            if (!_isLinuxDevice) return;
+            screen = InfrastructureScreen(
+              api: Infrastructure(_device, _session),
+            );
           case 'network_health':
             if (!_isLinuxDevice) return;
             screen = LinuxHealthScreen(
@@ -1707,6 +1721,12 @@ class _ControlsScreenState extends State<ControlsScreen>
             Icons.keyboard_outlined,
           ),
           const _DeviceTool('terminal', 'Terminal', Icons.terminal),
+          if (cachyos)
+            const _DeviceTool(
+              'pc_clipboard',
+              'PC clipboard',
+              Icons.content_paste_outlined,
+            ),
           if (_isLinuxDevice)
             const _DeviceTool('local_model', 'Local model', Icons.memory),
         ], connected),
@@ -1735,7 +1755,7 @@ class _ControlsScreenState extends State<ControlsScreen>
             if (cachyos)
               const _DeviceTool(
                 'private_firefox_tabs',
-                'Private Firefox tabs',
+                'Firefox tabs',
                 Icons.privacy_tip_outlined,
               ),
           ], connected),
@@ -1744,6 +1764,12 @@ class _ControlsScreenState extends State<ControlsScreen>
           _DeviceTool('media', 'Camera & microphone', Icons.videocam_outlined),
         ], connected),
         _buildToolGroup('Device & network', [
+          if (_isLinuxDevice)
+            const _DeviceTool(
+              'infrastructure',
+              'Infrastructure',
+              Icons.monitor_heart_outlined,
+            ),
           if (_isLinuxDevice)
             _DeviceTool(
               'network_health',
@@ -1872,11 +1898,12 @@ class _ControlsScreenState extends State<ControlsScreen>
                   'Display configuration',
                   Icons.display_settings_outlined,
                 ),
-              _DeviceTool(
-                'text_size',
-                windows ? 'Windows text size' : 'Plasma text size',
-                Icons.text_fields,
-              ),
+              if (windows)
+                const _DeviceTool(
+                  'text_size',
+                  'Windows text size',
+                  Icons.text_fields,
+                ),
             ], connected),
           _buildToolGroup('Accessories', [
             const _DeviceTool(

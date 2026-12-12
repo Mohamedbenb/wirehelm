@@ -34,9 +34,24 @@ final class EdgePcControls implements EdgeControlPage {
         }
     }
 
+    private enum DisplayPreset {
+        GAMING("Gaming", "gaming"),
+        WORK("Work", "work"),
+        WATCHING("Watching", "watching");
+
+        final String label;
+        final String id;
+
+        DisplayPreset(String label, String id) {
+            this.label = label;
+            this.id = id;
+        }
+    }
+
     private final Context context;
     private final EdgeControlRequest connection;
-    private final boolean textSize, configured;
+    private final EdgeControlList.Entry entry;
+    private final boolean configured;
     private final Runnable onUnlockOpened;
     private final LinearLayout pane, actions;
     private final TextView status;
@@ -46,9 +61,9 @@ final class EdgePcControls implements EdgeControlPage {
     private int foreground;
     private Action confirming;
 
-    EdgePcControls(Context context, Handler main, boolean textSize, boolean configured, Runnable onUnlockOpened) {
+    EdgePcControls(Context context, Handler main, EdgeControlList.Entry entry, boolean configured, Runnable onUnlockOpened) {
         this.context = context;
-        this.textSize = textSize;
+        this.entry = entry;
         this.configured = configured;
         this.onUnlockOpened = onUnlockOpened;
         connection = configured ? new EdgeControlRequest(context, main) : null;
@@ -64,7 +79,12 @@ final class EdgePcControls implements EdgeControlPage {
     @Override public LinearLayout view() { return pane; }
 
     @Override public void refresh() {
-        request(textSize ? "textRead" : "pcRead", new Bundle(), null);
+        String method = switch (entry) {
+            case TEXT -> "textRead";
+            case DISPLAY -> "displayRead";
+            default -> "pcRead";
+        };
+        request(method, new Bundle(), null);
     }
 
     @Override public void setInk(int ink) {
@@ -83,7 +103,8 @@ final class EdgePcControls implements EdgeControlPage {
         if (!configured || busy) return;
         busy = true;
         confirming = null;
-        status.setText(action != null ? "Sending " + action.label + "…" : "Connecting…");
+        status.setText(method.equals("displayApply") ? "Applying preset…"
+            : action != null ? "Sending " + action.label + "…" : "Connecting…");
         clearActions();
         connection.call(method, payload, result -> {
             busy = false;
@@ -91,11 +112,21 @@ final class EdgePcControls implements EdgeControlPage {
             ready = result.getBoolean("ready");
             if (error != null || !ready) {
                 status.setText(error != null ? error : "The PC did not return a control state.");
+                if (entry == EdgeControlList.Entry.DISPLAY && method.equals("displayApply")) {
+                    showDisplayPresets();
+                }
                 return;
             }
             host = result.getString("deviceName", "PC");
             if (method.equals("pcRead")) device = result.getString("device");
-            if (textSize) {
+            if (entry == EdgeControlList.Entry.DISPLAY) {
+                String applied = payload.getString("preset");
+                status.setText(host);
+                for (DisplayPreset preset : DisplayPreset.values()) {
+                    if (preset.id.equals(applied)) status.setText(preset.label + " applied on " + host + ".");
+                }
+                showDisplayPresets();
+            } else if (entry == EdgeControlList.Entry.TEXT) {
                 double size = result.getDouble("size", Double.NaN);
                 if (!Double.isFinite(size)) {
                     status.setText("The PC did not report its text size.");
@@ -110,6 +141,17 @@ final class EdgePcControls implements EdgeControlPage {
                 if (action == Action.LOCK) showPowerButtons();
             }
         });
+    }
+
+    private void showDisplayPresets() {
+        clearActions();
+        for (DisplayPreset preset : DisplayPreset.values()) {
+            addButton(preset.label, () -> {
+                Bundle payload = new Bundle();
+                payload.putString("preset", preset.id);
+                request("displayApply", payload, null);
+            });
+        }
     }
 
     private void showPower() {

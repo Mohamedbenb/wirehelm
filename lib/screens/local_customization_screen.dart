@@ -1,3 +1,4 @@
+import 'ota_preparation_screen.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -17,7 +18,6 @@ import 'carrier_override_screen.dart';
 import 'clipboard_shelf_screen.dart';
 import 'customization_health_screen.dart';
 import 'device_snapshot_screen.dart';
-import 'devices_screen.dart';
 import 'edge_panel_screen.dart';
 import 'network_speed_screen.dart';
 import 'notification_undo_screen.dart';
@@ -172,9 +172,7 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
 
   Future<void> _flushSetupEdits() async {
     final deadline = DateTime.now().add(const Duration(seconds: 15));
-    while (_writes > 0 ||
-        _liveWriteRunning ||
-        _pendingLiveSetting != null) {
+    while (_writes > 0 || _liveWriteRunning || _pendingLiveSetting != null) {
       if (DateTime.now().isAfter(deadline)) {
         throw StateError('Settings are still applying. Try saving again.');
       }
@@ -363,7 +361,8 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
               if (networkSpeed) return child;
               return ListView(
                 padding: const EdgeInsets.all(16),
-                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
                 children: [child],
               );
             },
@@ -968,14 +967,6 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
                   ),
                 ),
               ),
-            _featureLink(
-              title: 'Remote devices',
-              subtitle: 'Connect to or manage your saved devices',
-              icon: Icons.devices_other_outlined,
-              onTap: () => Navigator.of(
-                context,
-              ).push(MaterialPageRoute(builder: (_) => const DevicesScreen())),
-            ),
             Card.filled(
               margin: const EdgeInsets.only(bottom: 20),
               child: Padding(
@@ -1079,15 +1070,6 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
                 ],
               ),
             ),
-            _featureLink(
-              title: 'Setup assistant',
-              subtitle: _setupSummary(_data),
-              icon: _setupComplete(_data)
-                  ? Icons.verified_outlined
-                  : Icons.fact_check_outlined,
-              onTap: () =>
-                  _openFeature('Setup assistant', _setupAssistantFeature),
-            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
               child: Text(
@@ -1145,6 +1127,14 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
               ),
             ),
             _featureLink(
+              title: 'Prepare rooted OTA',
+              subtitle: 'Sign and verify a Custota bundle on this Pixel',
+              icon: Icons.security,
+              onTap: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const OtaPreparationScreen()),
+              ),
+            ),
+            _featureLink(
               title: 'Root file explorer',
               subtitle:
                   'Read-only browsing · protected, temporary folder writes',
@@ -1172,6 +1162,22 @@ class _LocalCustomizationScreenState extends State<LocalCustomizationScreen>
                   );
                 }
               },
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 12, 4, 10),
+              child: Text(
+                'Setup and support',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            _featureLink(
+              title: 'Setup assistant',
+              subtitle: _setupSummary(_data),
+              icon: _setupComplete(_data)
+                  ? Icons.verified_outlined
+                  : Icons.fact_check_outlined,
+              onTap: () =>
+                  _openFeature('Setup assistant', _setupAssistantFeature),
             ),
             _featureLink(
               title: 'System integration',

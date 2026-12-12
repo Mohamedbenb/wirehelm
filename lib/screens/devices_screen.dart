@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'infrastructure_screen.dart';
+import '../services/infrastructure.dart';
+
 import 'add_device_screen.dart';
 import 'discover_devices_screen.dart';
 import 'controls_screen.dart';
@@ -21,7 +24,9 @@ import '../devices/host_key_dialogs.dart';
 import '../devices/install_identity_dialog.dart';
 
 class DevicesScreen extends StatefulWidget {
-  const DevicesScreen({super.key});
+  const DevicesScreen({super.key, this.infrastructure = false});
+
+  final bool infrastructure;
 
   @override
   State<DevicesScreen> createState() => _DevicesScreenState();
@@ -38,6 +43,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
   late final DeviceLifecycleController _lifecycleController;
 
   List<Device> _devices = [];
+  Set<String> _archivedIds = {};
+  bool _archiveChanging = false;
+  List<Device> get _activeDevices =>
+      _devices.where((device) => !_archivedIds.contains(device.id)).toList();
 
   bool _loading = true;
 
@@ -60,7 +69,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     super.initState();
 
     _lifecycleController = DeviceLifecycleController(
-      devicesProvider: () => _devices,
+      devicesProvider: () => _activeDevices,
 
       //
       // Reconnects are no longer globally blocked by
@@ -94,7 +103,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
   Future<void> _loadDevices() async {
     try {
-      final saved = await _deviceStorage.loadDevices();
+      final saved = await _deviceStorage.loadDevices(includeArchived: true);
+      final archived = await _deviceStorage.archivedIds();
 
       if (!mounted) {
         return;
@@ -102,6 +112,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
       setState(() {
         _devices = saved;
+        _archivedIds = archived;
 
         _loading = false;
       });
@@ -232,6 +243,94 @@ class _DevicesScreenState extends State<DevicesScreen> {
     });
 
     await _saveDevices();
+  }
+
+  Future<void> _archiveDevice(Device device, bool archived) async {
+    if (_archiveChanging || _isConnecting(device.id)) return;
+    if (archived && sshSessions.isConnected(device.id)) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text('Archive ${device.name}?'),
+          content: const Text(
+            'Wirehelm will disconnect this device and keep its saved settings.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Archive'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() => _archiveChanging = true);
+    try {
+      await _deviceStorage.setArchived(device.id, archived);
+      if (archived) sshSessions.remove(device.id);
+      if (!mounted) return;
+      setState(() {
+        if (archived) {
+          _archivedIds.add(device.id);
+        } else {
+          _archivedIds.remove(device.id);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            archived ? '${device.name} archived' : '${device.name} restored',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not update the device archive.');
+      }
+    } finally {
+      if (mounted) setState(() => _archiveChanging = false);
+    }
+  }
+
+  Future<void> _openArchive() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          children: [
+            Text(
+              'Archived devices',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            if (!_devices.any((d) => _archivedIds.contains(d.id)))
+              const Text('No archived devices'),
+            for (final device in _devices.where(
+              (d) => _archivedIds.contains(d.id),
+            ))
+              ListTile(
+                leading: const Icon(Icons.computer),
+                title: Text(device.name),
+                trailing: TextButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _archiveDevice(device, false);
+                  },
+                  child: const Text('Restore'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _deleteDevice(Device device) async {
@@ -415,7 +514,9 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
           autoConnectOnOpen: true,
 
-          peerDevices: _devices.where((item) => item.id != device.id).toList(),
+          peerDevices: _activeDevices
+              .where((item) => item.id != device.id)
+              .toList(),
           onConnectPeer: _connectPeer,
           onOpenPeer: (peer) => _showControls(
             _devices.firstWhere(
@@ -517,9 +618,25 @@ class _DevicesScreenState extends State<DevicesScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Devices'),
+        title: Text(widget.infrastructure ? 'Infrastructure' : 'Devices'),
 
         actions: [
+          if (!widget.infrastructure)
+            IconButton(
+              tooltip: 'Archived devices',
+              onPressed: _openArchive,
+              icon: const Icon(Icons.archive_outlined),
+            ),
+          if (!widget.infrastructure)
+            IconButton(
+              tooltip: 'Infrastructure',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const DevicesScreen(infrastructure: true),
+                ),
+              ),
+              icon: const Icon(Icons.monitor_heart_outlined),
+            ),
           IconButton(
             tooltip: 'Settings',
 
@@ -552,7 +669,56 @@ class _DevicesScreenState extends State<DevicesScreen> {
             return const Center(child: CircularProgressIndicator());
           }
 
-          if (_devices.isEmpty) {
+          if (widget.infrastructure) {
+            final hosts = _activeDevices.where((d) => d.supportsLocalModel);
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (hosts.isEmpty)
+                  const Text('Add a Linux PC or Raspberry Pi to start.'),
+                for (final host in hosts)
+                  Card.filled(
+                    child: ListTile(
+                      leading: const Icon(Icons.monitor_heart_outlined),
+                      title: Text(host.name),
+                      subtitle: Text(
+                        _isConnecting(host.id)
+                            ? 'Connecting…'
+                            : sshSessions.isConnected(host.id)
+                            ? 'Connected'
+                            : 'Connect to inspect',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _isConnecting(host.id)
+                          ? null
+                          : () async {
+                              if (!sshSessions.isConnected(host.id)) {
+                                await _connectDevice(host, openControls: false);
+                              }
+                              if (!context.mounted ||
+                                  !sshSessions.isConnected(host.id) ||
+                                  ModalRoute.of(context)?.isCurrent != true) {
+                                return;
+                              }
+                              await Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => InfrastructureScreen(
+                                    api: Infrastructure(
+                                      host,
+                                      sshSessions.sessionFor(host.id),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                    ),
+                  ),
+              ],
+            );
+          }
+          final devices = _activeDevices;
+          if (devices.isEmpty) {
             return const Center(child: Text('No devices yet'));
           }
 
@@ -563,10 +729,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 child: ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
 
-                  itemCount: _devices.length,
+                  itemCount: devices.length,
 
                   itemBuilder: (context, index) {
-                    final device = _devices[index];
+                    final device = devices[index];
 
                     final connected = sshSessions.isConnected(device.id);
 
@@ -612,6 +778,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       onDisconnect: () {
                         _disconnectDevice(device);
                       },
+
+                      onArchive: _archiveChanging
+                          ? null
+                          : () => _archiveDevice(device, true),
 
                       onDelete: () {
                         _deleteDevice(device);

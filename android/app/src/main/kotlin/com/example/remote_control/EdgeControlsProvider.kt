@@ -114,11 +114,17 @@ class EdgeControlsProvider : ContentProvider() {
             "read", "power", "white", "color" -> "bulb"
             "pcRead", "pcPower" -> "power"
             "textRead", "textApply" -> "text"
+            "displayRead", "displayApply" -> "display"
             "keyboardRead", "keyboardSend" -> "keyboard"
             else -> throw IllegalArgumentException("Unsupported control")
         }
         val arguments = when (method) {
-            "read", "pcRead", "textRead", "keyboardRead" -> emptyMap()
+            "read", "pcRead", "textRead", "keyboardRead", "displayRead" -> emptyMap()
+            "displayApply" -> {
+                val preset = bundle.getString("preset")
+                require(preset in setOf("gaming", "work", "watching") && preset != null)
+                mapOf("preset" to preset)
+            }
             "keyboardSend" -> {
                 val key = bundle.getString("key")
                 val value = bundle.getString("text")
@@ -169,7 +175,11 @@ class EdgeControlsProvider : ContentProvider() {
             submit(Request(arg, method, control, device, arguments, { reply.complete(it) }))
         }
         return try {
-            reply.get(if (method == "keyboardSend") 150 else 45, TimeUnit.SECONDS)
+            reply.get(when (method) {
+                "keyboardSend" -> 150
+                "displayApply" -> 95
+                else -> 45
+            }, TimeUnit.SECONDS)
         } catch (_: TimeoutException) {
             controlError("The request timed out. Refresh to try again.")
         }
@@ -264,7 +274,14 @@ class EdgeControlsProvider : ContentProvider() {
             val worker = fallback?.takeIf { it.channel === request.channel || request.channel == null }
             finish(controlError("The request timed out. Refresh to try again."))
             worker?.destroy()
-        }.also { main.postDelayed(it, if (request.unlockActivity != null || request.method in setOf("keyboardSend", "verifyAdministrator")) 145_000 else 40_000) }
+        }.also {
+            val delay = when {
+                request.unlockActivity != null || request.method in setOf("keyboardSend", "verifyAdministrator") -> 145_000L
+                request.method == "displayApply" -> 90_000L
+                else -> 40_000L
+            }
+            main.postDelayed(it, delay)
+        }
         val currentApp = appChannel?.takeIf { appReady }
         if (currentApp == null) useFallback(request)
         else dispatch(request, currentApp, shared = true)

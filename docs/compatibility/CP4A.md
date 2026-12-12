@@ -32,3 +32,19 @@ The obsolete Tunisia carrier profile remains disabled. Its database is not part 
 Local ADB verified installation and hook 191 active in SystemUI PID 18892. The indicator reports one attachment, no detachments, visible sampling and no clipping. Settings delivery and edge failures are zero. The notification ring observer selects an eligible winner with no observer/controller error; Notification Undo is enabled and connected to the native collection. The recovery watchdog remains healthy and unquarantined, with only the one controlled activation reload. Saved feature settings match the pre-activation backup.
 
 A read-only screenshot showed the collapsed edge handle. The user subsequently reported successful verification of the requested expanded panel/handle appearance, locked ring, and shake-to-Undo checks on build 304. These user checks complement the binary and runtime evidence; they are not certification of every lifecycle or future notification case. The optional task-stack callback reports unavailable; the existing system-bar-event/one-shot foreground fallback is selected.
+
+## December CP4A maintenance release
+
+Wirehelm 389 / hook 207 accepts only the additional Pixel 10 fingerprint
+`google/frankel/frankel:17/CP4A.261205.008.B3/16940461:user/release-keys` on SDK 37.
+The November and October fingerprints remain supported. Existing safety leases,
+watchdog quarantine and feature-specific checks apply.
+
+The installed DEX containers expose all 70 checked members for status-bar
+attachment, Edge foreground observation and glass, the notification ring and
+notification Undo. The foreground check found the existing `CommandQueue`
+fallback with the expected package-name argument. Local inspection output is
+under ignored `build/compat-CP4A-december/`.
+
+- SystemUI APK SHA-256 `e559b5358f3d26c9afd79d07e2176a091c0c6705199eb12a0ec659791fbb8aee`
+- Framework JAR SHA-256 `14f24dc43610f07b31cbfedbc7a3e04a7f36f4f189e1ed7f4dfaaef024e37d03`

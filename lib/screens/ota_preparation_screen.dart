@@ -1,25 +1,30 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../customization/local_customization.dart';
 import '../models/device.dart';
 import '../services/remote_downloads.dart';
+import '../services/upload_store.dart';
 import '../ssh/ssh_session.dart';
 import '../utils/file_size.dart';
 import 'sftp_screen.dart';
+import 'remote_downloads_screen.dart';
+import '../widgets/password_field.dart';
 
 class OtaPreparationScreen extends StatefulWidget {
-  final Device device;
-  final SshSession session;
+  final Device? device;
+  final SshSession? session;
   final String inputPath, sourceSha256;
 
   const OtaPreparationScreen({
     super.key,
-    required this.device,
-    required this.session,
+    this.device,
+    this.session,
     this.inputPath = '',
     this.sourceSha256 = '',
   });
@@ -31,31 +36,47 @@ class OtaPreparationScreen extends StatefulWidget {
 class _OtaPreparationScreenState extends State<OtaPreparationScreen>
     with WidgetsBindingObserver {
   final _form = GlobalKey<FormState>();
-  final _setup = TextEditingController(text: 'C:/avbroot-pixel10');
+  final _setup = TextEditingController();
+  String? _defaultSetup;
+  bool _setupEdited = false;
   final _input = TextEditingController(), _hash = TextEditingController();
   final _folder = TextEditingController(), _name = TextEditingController();
   final _avbPass = TextEditingController(), _otaPass = TextEditingController();
   late final RemoteDownloads _api;
   Map<String, dynamic>? _phone, _info;
   List<Map<String, dynamic>> _jobs = [];
+  static const _localChannel = MethodChannel('remote_control/local_ota');
   String _error = '';
+  String? _unavailable, _keyFolder, _sourceUri;
+  String _keyLabel = '', _sourceLabel = '';
+  bool _localBusy = false;
   bool _acting = false;
   Future<Map<String, dynamic>>? _polling;
   Timer? _timer;
 
+  bool get _local => widget.device == null;
+  Device get _device => widget.device!;
+  SshSession get _session => widget.session!;
   bool get _online =>
-      widget.session.isConnected && widget.session.deviceId == widget.device.id;
-  String get _profileKey => 'ota_setup_${widget.device.id}';
+      _local || _session.isConnected && _session.deviceId == _device.id;
+  String get _profileKey => 'ota_setup_${_device.id}';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.session.addListener(_sessionChanged);
-    _api = RemoteDownloads(widget.device, widget.session);
-    _input.text = widget.inputPath;
-    _hash.text = widget.sourceSha256;
-    _suggestOutput();
+    if (!_local) {
+      _session.addListener(_sessionChanged);
+      _api = RemoteDownloads(_device, _session);
+      _setup.text = switch (_device.shellStyle) {
+        'windows' => 'C:/avbroot-pixel10',
+        'auto' => '',
+        _ => '~/avbroot-pixel10',
+      };
+      _input.text = widget.inputPath;
+      _hash.text = widget.sourceSha256;
+      _suggestOutput();
+    }
     _initialize();
     _refresh();
     _timer = Timer.periodic(const Duration(seconds: 3), (_) {
@@ -70,17 +91,32 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
 
   Future<void> _initialize() async {
     try {
-      final saved = (await SharedPreferences.getInstance()).getString(
-        _profileKey,
-      );
+      final saved = _local
+          ? null
+          : (await SharedPreferences.getInstance()).getString(_profileKey);
+      if (!mounted) return;
+      if (!_setupEdited && saved != null && saved.isNotEmpty) {
+        _setup.text = saved;
+        _applyDefault();
+      }
       final phone = await LocalCustomization.call('otaDevice');
       if (!mounted) return;
       setState(() {
-        if (saved != null) _setup.text = saved;
         _phone = phone;
       });
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
+    }
+  }
+
+  void _applyDefault() {
+    final path = _defaultSetup;
+    if (path == null || _setupEdited) return;
+    final value = _setup.text.replaceAll('\\', '/');
+    if (value.isEmpty ||
+        value == '~/avbroot-pixel10' ||
+        value.toLowerCase() == 'c:/avbroot-pixel10') {
+      _setup.text = path;
     }
   }
 
@@ -97,7 +133,7 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
   void dispose() {
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    widget.session.removeListener(_sessionChanged);
+    if (!_local) _session.removeListener(_sessionChanged);
     for (final controller in [
       _setup,
       _input,
@@ -114,15 +150,20 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
 
   Future<void> _refresh() async {
     if (_acting || _polling != null || !_online) return;
-    final polling = _api.ota('list');
+    final polling = _local ? _readLocalJobs() : _api.ota('list');
     _polling = polling;
     try {
       final data = await polling;
       if (mounted) {
         setState(() {
+          _unavailable = data['unavailable'] as String?;
+          _defaultSetup = data['defaultSetup'] as String?;
+          _applyDefault();
           _jobs = (data['jobs'] as List)
               .map((item) => Map<String, dynamic>.from(item as Map))
               .toList();
+          _localBusy =
+              _local && _jobs.any((job) => _isActive(job['phase'] as String));
         });
       }
     } catch (error) {
@@ -132,8 +173,36 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
     }
   }
 
-  String _message(Object error) =>
-      error is StateError ? error.message.toString() : '$error';
+  Future<Map<String, dynamic>> _readLocalJobs() async {
+    final value = await _localChannel.invokeMethod<String>('list');
+    return jsonDecode(value!) as Map<String, dynamic>;
+  }
+
+  Future<void> _pickLocal({required bool keys}) async {
+    final value = keys
+        ? await UploadStore.channel.invokeMapMethod<String, dynamic>(
+            'pickFolder',
+          )
+        : await UploadStore.pick();
+    if (!mounted || value == null) return;
+    setState(() {
+      if (keys) {
+        _keyFolder = value['uri'] as String?;
+        _keyLabel = value['name'] as String;
+      } else {
+        _sourceUri = value['uri'] as String?;
+        _sourceLabel = value['name'] as String;
+        _input.clear();
+        _hash.clear();
+      }
+    });
+  }
+
+  String _message(Object error) => switch (error) {
+    StateError() => error.message.toString(),
+    PlatformException() => error.message ?? error.code,
+    _ => '$error',
+  };
 
   Future<void> _act(Future<void> Function() action) async {
     if (_acting || !_online) return;
@@ -222,8 +291,8 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
     final selected = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => SftpScreen(
-          device: widget.device,
-          session: widget.session,
+          device: _device,
+          session: _session,
           initialPath: initialPath.isEmpty ? '.' : initialPath,
           selectDirectory: !pickingOta,
           selectFile: pickingOta,
@@ -240,7 +309,10 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
         _hash.clear();
         _suggestOutput();
       }
-      if (controller == _setup) _info = null;
+      if (controller == _setup) {
+        _setupEdited = true;
+        _info = null;
+      }
     });
   }
 
@@ -259,6 +331,19 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
     FocusScope.of(context).unfocus();
     await _act(() async {
       try {
+        if (_local) {
+          await _localChannel.invokeMethod<void>(
+            'start',
+            jsonEncode({
+              'source': _sourceUri ?? _input.text.trim(),
+              'keys': _keyFolder,
+              'sha256': _hash.text.trim(),
+              'avbPassphrase': _avbPass.text,
+              'otaPassphrase': _otaPass.text,
+            }),
+          );
+          return;
+        }
         await _api.ota('start', {
           ..._values,
           'id': RemoteDownloads.newId(),
@@ -293,17 +378,43 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
           text == null || text.trim().isEmpty ? 'Choose a folder.' : null,
       onChanged: (_) {
         if (controller == _setup) {
+          _setupEdited = true;
           setState(() => _info = null);
         }
       },
     ),
   );
 
+  Future<void> _downloadOta() async {
+    final job = await Navigator.of(context).push<RemoteDownload>(
+      MaterialPageRoute(
+        builder: (_) => RemoteDownloadsScreen(
+          device: _device,
+          session: _session,
+          selectOta: true,
+        ),
+      ),
+    );
+    if (!mounted || job == null) return;
+    setState(() {
+      _input.text = '${job.folder}/${job.name}';
+      _hash.text = job.expectedSha256;
+      _info = null;
+      _suggestOutput();
+    });
+  }
+
   Widget _otaZipInput() => Padding(
     padding: const EdgeInsets.only(top: 16),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        OutlinedButton.icon(
+          onPressed: _acting || !_online ? null : _downloadOta,
+          icon: const Icon(Icons.download),
+          label: const Text('Get stock OTA'),
+        ),
+        const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: _acting || !_online ? null : () => _browse(_input),
           icon: const Icon(Icons.folder_open),
@@ -330,27 +441,30 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
 
   Widget _password(TextEditingController controller, String label) => Padding(
     padding: const EdgeInsets.only(top: 16),
-    child: TextFormField(
+    child: PasswordField(
       controller: controller,
       enabled: !_acting,
-      obscureText: true,
-      autocorrect: false,
-      enableSuggestions: false,
-      enableIMEPersonalizedLearning: false,
       decoration: InputDecoration(labelText: label),
     ),
   );
 
-  static const _phases = {
-    'starting': 'Starting',
-    'source': 'Checking source OTA',
+  static const _steps = {
+    'source': 'Checking stock OTA checksum',
     'keys': 'Checking signing keys',
+    'source_verify': 'Verifying stock OTA',
     'extracting': 'Extracting this OTA’s boot images',
     'compatibility': 'Detecting kernel compatibility',
     'rooting': 'Patching KernelSU',
     'signing': 'Signing OTA',
     'verifying': 'Verifying signed OTA',
+    'custota': 'Signing and verifying Custota metadata',
     'checksum': 'Computing output checksum',
+  };
+  static const _phases = {
+    ..._steps,
+    'starting': 'Starting',
+    'downloading': 'Reading stock OTA',
+    'publishing': 'Publishing Custota bundle',
     'complete': 'Verified OTA ready',
     'failed': 'Preparation failed',
     'cancelled': 'Cancelled',
@@ -358,14 +472,24 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
     'stopping': 'Stopping',
   };
 
+  static bool _isActive(String phase) =>
+      !const {'complete', 'failed', 'cancelled', 'interrupted'}.contains(phase);
+
   Widget _job(Map<String, dynamic> job) {
     final phase = job['phase'] as String;
-    final active = !const {
-      'complete',
-      'failed',
-      'cancelled',
-      'interrupted',
-    }.contains(phase);
+    final active = _isActive(phase);
+    final step = _steps.keys.toList().indexOf(phase) + 1;
+    final total = job['totalBytes'] as int? ?? 0;
+    final processed = job['processedBytes'] as int? ?? 0;
+    final fraction = total > 0 ? (processed / total).clamp(0.0, 1.0) : null;
+    final started = (job['phaseStartedAt'] ?? job['updatedAt']) as int?;
+    final observed = job['observedAt'] as int?;
+    final elapsed = started == null || observed == null
+        ? null
+        : Duration(milliseconds: (observed - started).clamp(0, 1 << 53));
+    final elapsedText = elapsed == null
+        ? null
+        : '${elapsed.inMinutes}m ${elapsed.inSeconds.remainder(60)}s in this step';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -376,16 +500,25 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
               job['name'] as String,
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            Text(_phases[phase] ?? phase),
+            Text(step > 0 ? _steps[phase]! : _phases[phase] ?? phase),
             Text(
               job['build'] as String,
               style: Theme.of(context).textTheme.bodySmall,
             ),
-            if (active)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 8),
-                child: LinearProgressIndicator(),
+            if (active) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: LinearProgressIndicator(
+                  value: fraction,
+                  semanticsLabel: _phases[phase],
+                ),
               ),
+              if (fraction != null)
+                Text(
+                  '${formatFileSize(processed)} of ${formatFileSize(total)}',
+                ),
+              if (elapsedText != null && step > 0) Text(elapsedText),
+            ],
             if ((job['error'] as String? ?? '').isNotEmpty)
               Text(
                 job['error'] as String,
@@ -396,31 +529,66 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
             if (phase == 'complete') ...[
               Text(formatFileSize(job['bytes'] as int?)),
               SelectableText('SHA-256\n${job['sha256']}'),
-              TextButton.icon(
-                onPressed: !_online
-                    ? null
-                    : () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => SftpScreen(
-                            device: widget.device,
-                            session: widget.session,
-                            initialPath: (job['folder'] as String).replaceAll(
-                              '\\',
-                              '/',
+              if (_local)
+                Text('Custota folder · ${job['folder']}')
+              else ...[
+                if (job['bundle'] case final String bundle)
+                  Text('Custota bundle · $bundle'),
+                FilledButton.tonalIcon(
+                  onPressed:
+                      !_online ||
+                          job['sha256'] is! String ||
+                          job['bytes'] is! int
+                      ? null
+                      : () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => SftpScreen(
+                              device: _device,
+                              session: _session,
+                              initialPath: (job['folder'] as String).replaceAll(
+                                '\\',
+                                '/',
+                              ),
+                              initialDownload: (
+                                filename: job['name'] as String,
+                                sha256: job['sha256'] as String,
+                                size: job['bytes'] as int,
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                icon: const Icon(Icons.folder_open),
-                label: const Text('Open folder'),
-              ),
+                  icon: const Icon(Icons.download),
+                  label: const Text('Download to Pixel'),
+                ),
+                TextButton.icon(
+                  onPressed: !_online
+                      ? null
+                      : () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => SftpScreen(
+                              device: _device,
+                              session: _session,
+                              initialPath:
+                                  ((job['bundle'] ?? job['folder']) as String)
+                                      .replaceAll('\\', '/'),
+                            ),
+                          ),
+                        ),
+                  icon: const Icon(Icons.folder_open),
+                  label: const Text('Open folder'),
+                ),
+              ],
             ],
             if (active && phase != 'stopping')
               TextButton(
                 onPressed: _acting || !_online
                     ? null
                     : () => _act(() async {
-                        await _api.ota('cancel', {'id': job['id']});
+                        if (_local) {
+                          await _localChannel.invokeMethod<void>('cancel');
+                        } else {
+                          await _api.ota('cancel', {'id': job['id']});
+                        }
                       }),
                 child: const Text('Cancel preparation'),
               ),
@@ -448,50 +616,108 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
         padding: const EdgeInsets.all(20),
         children: [
           Text(
-            'Prepare on ${widget.device.name}',
+            _local ? 'Prepare on this Pixel' : 'Prepare on ${_device.name}',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           Text(
             'Target ${_phone?['device'] ?? 'checking phone…'} · KernelSU ${_phone?['kernelSuVersion'] ?? ''}',
           ),
-          const Text(
-            'Create a rooted OTA signed with your existing keys. Preparation continues on the computer after you disconnect.',
-          ),
-          if (!_online)
-            const Text('Reconnect to this computer to manage preparation.'),
-          _folderPath(_setup, 'Signing setup folder'),
-          _otaZipInput(),
-          const SizedBox(height: 12),
-          OutlinedButton(
-            onPressed: _acting || !_online || _phone == null ? null : _inspect,
-            child: const Text('Inspect inputs'),
-          ),
-          if (_info != null)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(_info!['build'] as String),
-                    Text(
-                      'Security patch ${_info!['patchLevel']} · ${formatFileSize(_info!['inputBytes'] as int)}',
-                    ),
-                    Text(
-                      '${_info!['avbrootVersion']} · KernelSU ${_info!['kernelSuVersion']}',
-                    ),
-                    const SizedBox(height: 8),
-                    SelectableText(
-                      'AVB public key SHA-256\n${_info!['avbFingerprint']}',
-                    ),
-                    const SizedBox(height: 8),
-                    SelectableText(
-                      'OTA certificate SHA-256\n${_info!['otaFingerprint']}',
-                    ),
-                  ],
+          if (!_local)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => const OtaPreparationScreen(),
+                  ),
                 ),
+                icon: const Icon(Icons.smartphone),
+                label: const Text('Prepare on this Pixel'),
               ),
             ),
+          if (_local) ...[
+            if (_unavailable != null) Text(_unavailable!),
+            const Text(
+              'Choose a full OTA and the folder containing your encrypted signing keys. Custota installs the verified bundle separately.',
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: _acting || _localBusy || _unavailable != null
+                  ? null
+                  : () => _act(() => _pickLocal(keys: true)),
+              icon: const Icon(Icons.folder_open),
+              label: Text(
+                _keyLabel.isEmpty ? 'Choose signing key folder' : _keyLabel,
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _acting || _localBusy || _unavailable != null
+                  ? null
+                  : () => _act(() => _pickLocal(keys: false)),
+              icon: const Icon(Icons.file_open_outlined),
+              label: Text(
+                _sourceLabel.isEmpty ? 'Choose OTA ZIP' : _sourceLabel,
+              ),
+            ),
+            TextFormField(
+              controller: _input,
+              enabled: !_acting && !_localBusy && _unavailable == null,
+              autocorrect: false,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'Or paste Google’s full OTA ZIP link',
+              ),
+              onChanged: (_) {
+                if (_sourceUri != null) {
+                  setState(() {
+                    _sourceUri = null;
+                    _sourceLabel = '';
+                  });
+                }
+              },
+            ),
+          ] else ...[
+            const Text(
+              'Create a rooted OTA signed with your existing keys. Preparation continues on the computer after you disconnect.',
+            ),
+            if (!_online)
+              const Text('Reconnect to this computer to manage preparation.'),
+            _folderPath(_setup, 'Signing setup folder'),
+            _otaZipInput(),
+            const SizedBox(height: 12),
+            OutlinedButton(
+              onPressed: _acting || !_online || _phone == null
+                  ? null
+                  : _inspect,
+              child: const Text('Inspect inputs'),
+            ),
+            if (_info != null)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(_info!['build'] as String),
+                      Text(
+                        'Security patch ${_info!['patchLevel']} · ${formatFileSize(_info!['inputBytes'] as int)}',
+                      ),
+                      Text(
+                        '${_info!['avbrootVersion']} · KernelSU ${_info!['kernelSuVersion']}',
+                      ),
+                      const SizedBox(height: 8),
+                      SelectableText(
+                        'AVB public key SHA-256\n${_info!['avbFingerprint']}',
+                      ),
+                      const SizedBox(height: 8),
+                      SelectableText(
+                        'OTA certificate SHA-256\n${_info!['otaFingerprint']}',
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
           const SizedBox(height: 16),
           TextFormField(
             controller: _hash,
@@ -507,24 +733,28 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
                 ? null
                 : 'Supply the source OTA’s 64-character SHA-256.',
           ),
-          _folderPath(_folder, 'Output folder'),
-          const SizedBox(height: 16),
-          TextFormField(
-            controller: _name,
-            enabled: !_acting,
-            decoration: const InputDecoration(
-              labelText: 'New output ZIP filename',
+          if (!_local) ...[
+            _folderPath(_folder, 'Output folder'),
+            const SizedBox(height: 16),
+            TextFormField(
+              controller: _name,
+              enabled: !_acting,
+              decoration: const InputDecoration(
+                labelText: 'New output ZIP filename',
+              ),
+              validator: (text) =>
+                  text == null || !text.toLowerCase().endsWith('.zip')
+                  ? 'Choose a ZIP filename.'
+                  : null,
             ),
-            validator: (text) =>
-                text == null || !text.toLowerCase().endsWith('.zip')
-                ? 'Choose a ZIP filename.'
-                : null,
-          ),
+          ],
           _password(_avbPass, 'AVB key passphrase'),
           _password(_otaPass, 'OTA key passphrase'),
           const SizedBox(height: 12),
-          const Text(
-            'Keys stay on the computer. Passphrases are used for this run and are not saved with the job.',
+          Text(
+            _local
+                ? 'Wirehelm uses the keys for this run. Your passphrases are cleared when preparation starts.'
+                : 'Keys stay on the computer. Passphrases are used for this run and are not saved with the job.',
           ),
           if (_error.isNotEmpty)
             Padding(
@@ -537,7 +767,16 @@ class _OtaPreparationScreenState extends State<OtaPreparationScreen>
           if (_acting) const LinearProgressIndicator(),
           const SizedBox(height: 16),
           FilledButton.icon(
-            onPressed: _acting || !_online || _info == null ? null : _start,
+            onPressed:
+                _acting ||
+                    !_online ||
+                    (_local
+                        ? _localBusy ||
+                              _unavailable != null ||
+                              _keyFolder == null
+                        : _info == null)
+                ? null
+                : _start,
             icon: const Icon(Icons.security),
             label: const Text('Prepare and verify OTA'),
           ),

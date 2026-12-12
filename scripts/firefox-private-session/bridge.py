@@ -23,16 +23,21 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MAGIC = b"WHFT1"
 MAX_FRAME = 1024 * 1024
+MAX_LINK_BYTES = 32 * 1024
+MAX_SESSION_REQUEST = 2 * MAX_LINK_BYTES
 MAX_PASSWORD = 1024
 MAX_SESSIONS = 64
 MAX_VAULT = 32 * MAX_FRAME
-SESSION_ACTIONS = {"list", "save", "restore", "delete", "rename"}
+SESSION_ACTIONS = {"list", "save", "save_regular", "restore", "restore_regular", "delete", "rename"}
 LEGACY_ID = "legacy"
 LENGTH = struct.Struct("=I")
-STATUSES = {
+OPEN_TAB_RESULTS = {"tab_opened", "private_window_changed", "window_changed", "invalid_link", "unsupported_scope"}
+STATUSES = OPEN_TAB_RESULTS | {
     "saved", "restored", "select_private_window", "unsupported_tabs", "snapshot_too_large",
     "backup_missing", "wrong_passphrase", "firefox_unavailable", "failed",
     "library_full", "invalid_name",
+    "no_private_window",
+    "addon_update",
 }
 
 
@@ -84,7 +89,10 @@ def write_frame(stream, value):
 
 
 def validate_session(value):
-    if not isinstance(value, dict) or set(value) != {"urls", "active"}:
+    if not isinstance(value, dict) or (
+        set(value) != {"urls", "active"}
+        and (set(value) != {"urls", "active", "scope"} or value["scope"] != "regular")
+    ):
         raise StatusError("unsupported_tabs")
     urls = value["urls"]
     active = value["active"]
@@ -170,19 +178,113 @@ def exchange(browser_in, browser_out, message):
     return read_frame(browser_in)
 
 
-def capture(browser_in, browser_out):
-    reply = exchange(browser_in, browser_out, {"action": "save"})
+def window_counts(reply, minimum=0):
+    result = checked_window_counts(reply, minimum)
+    if result["status"] != "windows" or "regularWindows" not in reply:
+        return result
+    regular = checked_window_counts({"status": "windows", "windows": reply["regularWindows"]}, 0)
+    if regular["status"] != "windows":
+        return {"status": "failed"}
+    if {item["id"] for item in result["windows"]} & {item["id"] for item in regular["windows"]}:
+        return {"status": "failed"}
+    result["regularWindows"] = regular["windows"]
+    for window, entry in zip(regular["windows"], reply["regularWindows"]):
+        title = entry.get("title")
+        if isinstance(title, str):
+            title = "".join(char if char.isprintable() else " " for char in title[:256]).strip()
+            if title:
+                window["title"] = title
+    protocol = reply.get("protocol")
+    if isinstance(protocol, dict) and type(protocol.get("version")) is int and protocol["version"] > 0:
+        result["protocol"] = {"version": protocol["version"]}
+        for key in ("windowScopes", "linkScopes", "backupScopes"):
+            scopes = protocol.get(key)
+            if isinstance(scopes, list):
+                result["protocol"][key] = [
+                    scope for scope in ("regular", "private") if scope in scopes
+                ]
+    return result
+
+
+def checked_window_counts(reply, minimum):
+    entries = reply.get("windows")
+    if isinstance(entries, list) and minimum <= len(entries) <= 1000:
+        windows = [{"id": entry["id"], "tabCount": entry["tabCount"]} for entry in entries
+                   if isinstance(entry, dict) and type(entry.get("id")) is int
+                   and 0 <= entry["id"] <= 2**31 - 1 and type(entry.get("tabCount")) is int
+                   and 0 < entry["tabCount"] <= 2**31 - 1]
+        if len(windows) == len(entries) and len({entry["id"] for entry in windows}) == len(windows):
+            return {"status": reply["status"], "windows": windows}
+    return {"status": "failed"}
+
+
+def capture(browser_in, browser_out, close_after_save=False, choose_window=False, window_id=None,
+            expected_count=None):
+    message = {"action": "save"}
+    if close_after_save:
+        message["closeAfterSave"] = True
+    if choose_window:
+        message["chooseWindow"] = True
+        if type(window_id) is int and 0 <= window_id <= 2**31 - 1:
+            message["windowId"] = window_id
+        elif window_id is not None:
+            raise StatusError("private_window_changed")
+        if expected_count is not None:
+            if "windowId" not in message or type(expected_count) is not int or expected_count <= 0:
+                raise StatusError("private_window_changed")
+            message["expectedCount"] = expected_count
+    reply = exchange(browser_in, browser_out, message)
     status = reply.get("status")
+    if status == "choose_private_window" and choose_window and window_id is None:
+        return window_counts(reply, 2)
     if status != "captured":
-        raise StatusError(status if status in {"select_private_window", "unsupported_tabs"} else "failed")
+        raise StatusError(status if status in {"select_private_window", "unsupported_tabs",
+                                               "no_private_window", "private_window_changed"} else "failed")
     session = reply.get("session")
     validate_session(session)
-    return session
+    token = reply.get("closeToken")
+    return {"status": status, "session": session,
+            "closeToken": token if isinstance(token, str) and 0 < len(token) <= 64 else None}
+
+
+def close_saved_window(browser_in, browser_out, token):
+    if token is None:
+        return "addon_update"
+    try:
+        reply = exchange(browser_in, browser_out, {"action": "closeSavedWindow", "token": token})
+        status = reply.get("status")
+        if status in {"closed", "window_changed"}:
+            return status
+    except (EOFError, OSError, ValueError, StatusError):
+        pass
+    return "close_unconfirmed"
+
+
+def capture_regular(browser_in, browser_out, request):
+    window_id, count = request.get("windowId"), request.get("expectedCount")
+    if (type(window_id) is not int or not 0 <= window_id <= 2**31 - 1
+            or type(count) is not int or not 1 <= count <= 2**31 - 1):
+        raise StatusError("window_changed")
+    reply = exchange(browser_in, browser_out, {
+        "action": "saveRegular", "windowId": window_id, "expectedCount": count,
+    })
+    status = reply.get("status")
+    if status != "captured":
+        raise StatusError(status if status in {"window_changed", "unsupported_tabs"} else "addon_update")
+    session = reply.get("session")
+    validate_session(session)
+    return session | {"scope": "regular"}
 
 
 def restore(session, browser_in, browser_out):
-    reply = exchange(browser_in, browser_out, {"action": "restore", "session": session})
-    return "restored" if reply.get("status") == "restored" else "failed"
+    regular = session.get("scope") == "regular"
+    reply = exchange(browser_in, browser_out, {
+        "action": "restoreRegular" if regular else "restore",
+        "session": {key: session[key] for key in ("urls", "active")},
+    })
+    if reply.get("status") == "restored":
+        return "restored"
+    return "addon_update" if regular else "failed"
 
 
 def backup_name(request):
@@ -201,10 +303,21 @@ def session_library(operation, request, password, captured=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         entries = load_encrypted(vault, password, MAX_VAULT) if vault.exists() else []
         if operation == "save":
+            name = backup_name(request)
+            if any(entry["session"]["urls"] == captured["urls"]
+                   and entry["session"].get("scope") == captured.get("scope") for entry in entries):
+                return library_reply("already_saved", entries, legacy)
+            if captured.get("scope") is None and legacy.exists():
+                try:
+                    if load_snapshot(legacy, password)["urls"] == captured["urls"]:
+                        return library_reply("already_saved", entries, legacy)
+                except StatusError:
+                    # An older backup with a different key stays separate.
+                    pass
             if len(entries) >= MAX_SESSIONS:
                 raise StatusError("library_full")
             now = int(time.time())
-            entries.insert(0, {"id": uuid4().hex, "name": backup_name(request), "savedAt": now,
+            entries.insert(0, {"id": uuid4().hex, "name": name, "savedAt": now,
                                "session": captured})
         elif operation in {"restore", "delete", "rename"}:
             entry_id = request.get("id")
@@ -239,7 +352,11 @@ def session_library(operation, request, password, captured=None):
 
 
 def library_reply(status, entries, legacy):
-    metadata = [{key: entry[key] for key in ("id", "name", "savedAt")} for entry in entries]
+    metadata = [
+        {key: entry[key] for key in ("id", "name", "savedAt")}
+        | ({"scope": "regular"} if entry["session"].get("scope") == "regular" else {})
+        for entry in entries
+    ]
     try:
         modified = legacy.stat()
     except FileNotFoundError:
@@ -263,19 +380,70 @@ def apply_legacy_label(reply, password):
     return reply
 
 
+def open_tab_request(request):
+    scope = request.get("scope")
+    if scope is not None and scope not in ("regular", "private"):
+        raise StatusError("unsupported_scope")
+    url = request.get("url")
+    if (not isinstance(url, str) or not 1 <= len(url.encode()) <= MAX_LINK_BYTES
+            or any(char.isspace() or ord(char) < 32 for char in url)
+            or "\\" in url):
+        raise StatusError("invalid_link")
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
+            raise ValueError()
+        _ = parsed.port
+    except ValueError:
+        raise StatusError("invalid_link") from None
+    message = {"action": "openTab" if scope is None else "openScopedTab", "url": url}
+    if scope is not None:
+        message["scope"] = scope
+    if "windowId" in request or "expectedCount" in request:
+        window = request.get("windowId")
+        count = request.get("expectedCount")
+        if type(window) is not int or window < 0 or type(count) is not int or count < 1:
+            raise StatusError("window_changed" if scope == "regular" else "private_window_changed")
+        message.update(windowId=window, expectedCount=count)
+    return message
+
+
 def handle(request, browser_in, browser_out):
     action = request.get("action")
+    if action == "open_tab":
+        response = exchange(browser_in, browser_out, open_tab_request(request))
+        status = response.get("status")
+        return {"status": status if status in OPEN_TAB_RESULTS else "addon_update"}
+    if action == "windows":
+        reply = exchange(browser_in, browser_out, {"action": "windows"})
+        if reply.get("status") != "windows":
+            return {"status": "reload_addon"}
+        return window_counts(reply)
     password = password_bytes(request.get("password"), action)
     if action == "sessions":
         operation = request.get("operation")
+        if operation == "save_regular":
+            captured = capture_regular(browser_in, browser_out, request)
+            return session_library("save", request, password, captured)
         if operation == "save":
-            return session_library(operation, request, password, capture(browser_in, browser_out))
-        if operation == "restore":
-            session = session_library(operation, request, password)
+            close_after_save = request.get("closeAfterSave") is True
+            captured = capture(browser_in, browser_out, close_after_save,
+                               request.get("chooseWindow") is True, request.get("windowId"),
+                               request.get("expectedCount"))
+            if captured["status"] == "choose_private_window":
+                return captured
+            reply = session_library(operation, request, password, captured["session"])
+            if close_after_save:
+                reply["closeStatus"] = close_saved_window(browser_in, browser_out, captured["closeToken"])
+            return reply
+        if operation in {"restore", "restore_regular"}:
+            session = session_library("restore", request, password)
+            if (session.get("scope") == "regular") != (operation == "restore_regular"):
+                raise StatusError("addon_update")
             return {"status": restore(session, browser_in, browser_out)}
         return {"status": "failed"}
     if action in {"save", "save-biometric"}:
-        session = capture(browser_in, browser_out)
+        session = capture(browser_in, browser_out)["session"]
         save_encrypted(snapshot_file(action), password, encode(session))
         return "saved"
     if action in {"restore", "restore-biometric"}:
@@ -340,7 +508,8 @@ def open_bridge(action):
         if time.monotonic() >= deadline:
             raise StatusError("firefox_unavailable")
         if not started:
-            subprocess.Popen(["firefox", "--private-window", "about:blank"],
+            window_flag = "--new-window" if action == "restore_regular" else "--private-window"
+            subprocess.Popen(["firefox", window_flag, "about:blank"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
             started = True
@@ -365,8 +534,26 @@ def command(action):
 
 def sessions_command():
     try:
-        request = json.loads(sys.stdin.buffer.read(4097))
+        raw = sys.stdin.buffer.read(MAX_SESSION_REQUEST + 1)
+        if len(raw) > MAX_SESSION_REQUEST:
+            return {"status": "invalid_link"}
+        request = json.loads(raw)
         operation = request.get("operation")
+        if operation == "windows":
+            with open_bridge(operation) as client, client.makefile("rwb") as stream:
+                write_frame(stream, {"action": "windows"})
+                reply = read_frame(stream)
+            if reply.get("status") != "windows":
+                return {"status": "reload_addon"}
+            return window_counts(reply)
+        if operation == "open_tab":
+            message = open_tab_request(request)
+            message["action"] = operation
+            with open_bridge(operation) as client, client.makefile("rwb") as stream:
+                write_frame(stream, message)
+                status = read_frame(stream).get("status")
+            allowed = OPEN_TAB_RESULTS | {"addon_update"}
+            return {"status": status if status in allowed else "reload_addon"}
         if operation not in SESSION_ACTIONS:
             raise ValueError("Invalid operation")
         password = password_bytes(request.get("password"), "sessions")

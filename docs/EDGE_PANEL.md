@@ -1,14 +1,20 @@
 # Edge panel shortcuts and action controls
 
+## Apps that block overlays
+
+Open **UI features → Edge panel → Hide in selected apps**, choose the affected apps, and tap **Save**. Wirehelm removes the handle and closes the panel while a selected app is in the foreground. The handle returns when you leave the app. Android permission and credential screens still suppress the overlay automatically. Turn on **Hide in games** to apply the same behavior to apps Android classifies as games. Use the per-app list for a game that does not declare a category.
+
 ## Shortcut capacity
 
 In **Edit**, the panel shows the number of shortcuts used out of 12. Each app inside a folder counts as a shortcut. When the list is full, tapping or holding a new app in the **Add** catalog shows a prompt to remove a shortcut first. Existing shortcuts can still be rearranged. Tap **Save** to commit your edits.
 
 ## Controls page
 
+For **Display presets**, open the CachyOS device’s **Display configuration** and enable **Show in Edge panel**. Then open **Edge panel → Controls → Display presets** and tap **Gaming**, **Work**, or **Watching**. The picker applies the selected preset, including any settings saved for it on that PC.
+
 Open the Edge panel and tap **Controls** above the shortcuts. Tap a row to open its controls in place. Back returns to the list, then to shortcuts. Use **Show in Edge panel** on the Wirehelm Smart bulb, Remote keyboard, Plasma text size, or Power controls page to change its visibility. Enabling a control uses the current device if no host has been selected. You can also edit the list in **Settings → Controls list** in the panel. Smart bulb, PC power, and PC text size are enabled by default. Remote keyboard is optional.
 
-Select hosts under **UI features → Edge panel → Panel actions**. The bulb uses a Linux host where it is already configured. The PC host is a saved CachyOS device that supplies both PC pages. Remote keyboard has a separate desktop selection. Unconfigured pages show a shortcut to Panel actions.
+Select hosts under **UI features → Edge panel → Panel actions**. The bulb uses a Linux host where it is already configured. The saved CachyOS host supplies PC power, text size, and display presets. Remote keyboard has a separate desktop selection. Unconfigured pages show a shortcut to Panel actions.
 
 - **Smart bulb** offers power, brightness, white temperature, hue, and saturation. Sliders update while you drag.
 - **PC power** offers Lock, Unlock PC, Sleep, Lock & sleep, Restart, and Shut down. Unlock PC signs in at the physical Plasma greeter after a reboot, unlocks a running session, or wakes the display if the session is already unlocked. First sign-in requires the installed greeter helper and biometric access to the saved PC password. When a confirmed power action requires sudo, approve it with biometrics using the password saved under **Administrator password** in the PC’s Wirehelm tools.

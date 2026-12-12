@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 WORK=ROOT/'build/carrier-host'
 JDK=Path(os.environ.get('JAVA_HOME','C:/Program Files/Android/Android Studio/jbr'))
+JAVA_SUFFIX = '.exe' if os.name == 'nt' else ''
 PROFILE='a'*40
 class CarrierDatabaseTest(unittest.TestCase):
  @classmethod
@@ -14,7 +15,7 @@ class CarrierDatabaseTest(unittest.TestCase):
   jars=[WORK/'sqlite-jdbc.jar',WORK/'slf4j-api.jar']
   cls.cp=os.pathsep.join(map(str,[cls.classes,*jars]))
   sources=[ROOT/'scripts/carrier/CarrierDatabaseTool.java',*sorted((ROOT/'test/carrier_host').rglob('*.java'))]
-  subprocess.run([str(JDK/'bin/javac.exe'),'-encoding','UTF-8','--release','17','-classpath',os.pathsep.join(map(str,jars)),'-d',str(cls.classes),*map(str,sources)],check=True)
+  subprocess.run([str(JDK/f'bin/javac{JAVA_SUFFIX}'),'-encoding','UTF-8','--release','17','-classpath',os.pathsep.join(map(str,jars)),'-d',str(cls.classes),*map(str,sources)],check=True)
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.dir=Path(self.tmp.name);self.base=self.dir/'vendor.db';self.state=self.dir/'state'
  def fixture(self):
@@ -24,7 +25,7 @@ class CarrierDatabaseTest(unittest.TestCase):
   c.executemany('INSERT INTO carrier_info VALUES(?,?)',[(7001,'60502'),(8002,'60501')]);c.execute('INSERT INTO confmap VALUES(?,?,?)',('7001','parent-kept','b'*40));c.execute('INSERT INTO untouched VALUES(?,?,?,?)',(7,'case Sensitive',b'\x00\xff',None));c.commit();c.close()
  def run_tool(self,ok=True,mode='prepare'):
   before=self.base.read_bytes()
-  p=subprocess.run([str(JDK/'bin/java.exe'),'-XX:TieredStopAtLevel=1','-cp',self.cp,'com.nodecockpit.carrier.CarrierDatabaseTool',mode,str(self.base),str(self.state),'60502,60501'],capture_output=True,text=True)
+  p=subprocess.run([str(JDK/f'bin/java{JAVA_SUFFIX}'),'-XX:TieredStopAtLevel=1','-cp',self.cp,'com.nodecockpit.carrier.CarrierDatabaseTool',mode,str(self.base),str(self.state),'60502,60501'],capture_output=True,text=True)
   self.assertEqual(p.returncode==0,ok,p.stdout+p.stderr)
   self.assertEqual(before,self.base.read_bytes(),'Vendor input mutated')
   return p
@@ -57,7 +58,7 @@ class CarrierDatabaseTest(unittest.TestCase):
   c.executemany('insert into carrier_name values(?,?)',[(7001,'Tunisie Telecom'),(8002,'Orange "Tunisia"')])
   c.executemany('insert into carrier_info values(?,?)',[(9001,'12345'),(9002,'12345')]);c.commit();c.close()
   before=self.base.read_bytes()
-  p=subprocess.run([str(JDK/'bin/java.exe'),'-cp',self.cp,'com.nodecockpit.carrier.CarrierDatabaseTool','catalog',str(self.base),str(self.state),'q:'+base64.b64encode(b'orange').decode(),'60502'],capture_output=True,text=True)
+  p=subprocess.run([str(JDK/f'bin/java{JAVA_SUFFIX}'),'-cp',self.cp,'com.nodecockpit.carrier.CarrierDatabaseTool','catalog',str(self.base),str(self.state),'q:'+base64.b64encode(b'orange').decode(),'60502'],capture_output=True,text=True)
   self.assertEqual(p.returncode,0,p.stderr)
   result=json.loads(base64.b64decode(p.stdout.strip().split('catalog=')[1]))
   self.assertEqual([i['mccmnc'] for i in result['items']],['60501'])

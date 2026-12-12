@@ -44,11 +44,13 @@ class TerminalScreen extends StatefulWidget {
   final Device device;
   final SshSession? session;
   final String? initialCommand;
+  final ({String title, String command})? remoteProgram;
   const TerminalScreen({
     super.key,
     required this.device,
     this.session,
     this.initialCommand,
+    this.remoteProgram,
   });
   @override
   State<TerminalScreen> createState() => _TerminalScreenState();
@@ -95,11 +97,27 @@ class _TerminalScreenState extends State<TerminalScreen> {
             .contains('linux');
       }
       if (!mounted) return;
-      final persistent = _session.terminalFor(isWindows: _windows);
+      final program = widget.remoteProgram;
+      final persistent = program == null
+          ? _session.terminalFor(isWindows: _windows)
+          : PersistentTerminal(
+              isWindows: false,
+              openShell: () {
+                if (!_session.isConnected ||
+                    _session.deviceId != widget.device.id) {
+                  throw StateError(
+                    'Reconnect to this PC before opening the program.',
+                  );
+                }
+                return _session.openShell(command: program.command);
+              },
+            );
       _persistent = persistent;
       persistent.state.addListener(_terminalChanged);
       persistent.terminal.native?.onPasteRequest = _paste;
-      persistent.terminal.native?.onAskLocalModel = _askModel;
+      if (program == null) {
+        persistent.terminal.native?.onAskLocalModel = _askModel;
+      }
       persistent.terminal.onOutput = _sendOutput;
       persistent.terminal.onResize = (w, h, pw, ph) => persistent.resize(
         width: w,
@@ -124,7 +142,8 @@ class _TerminalScreenState extends State<TerminalScreen> {
   void _connectionChanged() {
     if (!mounted) return;
     setState(() {});
-    if (_session.isConnected &&
+    if (widget.remoteProgram == null &&
+        _session.isConnected &&
         !_starting &&
         (_persistent?.isClosed ?? false)) {
       unawaited(_start());
@@ -349,8 +368,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
               child: const Text('Cancel'),
             ),
             TextButton(
-              onPressed:
-                  editor.text.contains(RegExp(r'[\x00-\x1f\x7f]'))
+              onPressed: editor.text.contains(RegExp(r'[\x00-\x1f\x7f]'))
                   ? null
                   : () =>
                         Navigator.pop(context, (text: editor.text, run: false)),
@@ -447,6 +465,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       _persistent!.terminal.native?.onAskLocalModel = null;
       _terminal!.onOutput = null;
       _terminal!.onResize = null;
+      if (widget.remoteProgram != null) unawaited(_persistent!.dispose());
     }
     _controller.dispose();
     _focus.dispose();
@@ -634,7 +653,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
         : !_session.isConnected
         ? 'Disconnected'
         : _ready
-        ? '${widget.device.username} · ${_windows ? 'PowerShell' : 'Shell'}'
+        ? '${widget.device.username} · ${widget.remoteProgram?.title ?? (_windows ? 'PowerShell' : 'Shell')}'
         : 'Shell closed';
     return Scaffold(
       backgroundColor: Colors.black,
@@ -712,16 +731,18 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 Icons.keyboard,
                 enabled: _ready,
               ),
-              _menuItem(
-                'compose',
-                'Command composer',
-                Icons.edit_note,
-                enabled: _ready,
-              ),
+              if (widget.remoteProgram == null)
+                _menuItem(
+                  'compose',
+                  'Command composer',
+                  Icons.edit_note,
+                  enabled: _ready,
+                ),
               _menuItem('paste', 'Paste', Icons.content_paste, enabled: _ready),
               const PopupMenuDivider(),
               _menuItem('copy', 'Copy selection', Icons.content_copy),
-              if (widget.device.supportsLocalModel)
+              if (widget.remoteProgram == null &&
+                  widget.device.supportsLocalModel)
                 _menuItem(
                   'askModel',
                   'Ask local model',

@@ -32,34 +32,35 @@ final class CloudCameraMedia {
     private final Class<?> viewerService;
     private final Method showPhoto;
 
-    CloudCameraMedia(ClassLoader loader) throws ReflectiveOperationException {
-        Class<?> media = loader.loadClass("calt");
-        Class<?> mediaCollection = loader.loadClass("calu");
-        Class<?> provider = loader.loadClass("zvh");
-        Class<?> options = loader.loadClass("yvg");
-        Class<?> pagerType = loader.loadClass("ascp");
-        viewerService = loader.loadClass("asdu");
-        dedupKey = loader.loadClass("akff").getMethod("a", String.class);
-        collection = loader.loadClass("ptp").getConstructor(int.class, List.class, boolean.class);
-        wrapCollection = loader.loadClass("ywt").getMethod("a", mediaCollection);
-        loadMedia = loader.loadClass("yvx").getMethod(
-                "E", Context.class, loader.loadClass("ywl"), loader.loadClass("yuq"));
+    CloudCameraMedia(ClassLoader loader, PhotosApi api) throws ReflectiveOperationException {
+        var names = api.classes();
+        Class<?> media = loader.loadClass(names.media());
+        Class<?> mediaCollection = loader.loadClass(names.mediaCollection());
+        Class<?> provider = loader.loadClass(names.provider());
+        Class<?> options = loader.loadClass(names.options());
+        Class<?> pagerType = loader.loadClass(names.pager());
+        viewerService = loader.loadClass(names.viewerService());
+        dedupKey = loader.loadClass(names.dedupKey()).getMethod("a", String.class);
+        collection = loader.loadClass(names.dedupCollection()).getConstructor(int.class, List.class, boolean.class);
+        wrapCollection = loader.loadClass(names.collectionWrapper()).getMethod("a", mediaCollection);
+        loadMedia = loader.loadClass(names.mediaLoader()).getMethod(
+                "E", Context.class, loader.loadClass(names.wrappedCollection()), loader.loadClass(names.mediaQuery()));
         var query = provider.getDeclaredField("b");
         query.setAccessible(true);
         uriQuery = query.get(null);
         uriLookup = provider.getConstructor(Context.class);
         uriProvider = provider.getDeclaredMethod("c");
         uriProvider.setAccessible(true);
-        uriForPhoto = loader.loadClass("yqj").getMethod("a", media);
-        Class<?> rendition = loader.loadClass("yqi");
-        originalUriForPhoto = loader.loadClass("yqk").getMethod("f", media, rendition, int.class);
+        uriForPhoto = loader.loadClass(names.uriProvider()).getMethod("a", media);
+        Class<?> rendition = loader.loadClass(names.rendition());
+        originalUriForPhoto = loader.loadClass(names.uriResolver()).getMethod("f", media, rendition, int.class);
         originalBytes = rendition.getField("f").get(null);
         pager = pagerType.getConstructor(Context.class);
-        pagerCollection = pagerType.getMethod("am", mediaCollection);
-        pagerQuery = pagerType.getMethod("ai", options);
+        pagerCollection = pagerType.getMethod(api.pagerCollection(), mediaCollection);
+        pagerQuery = pagerType.getMethod(api.pagerQuery(), options);
         pagerOptions = options.getField("a").get(null);
-        resolveService = loader.loadClass("cdht").getMethod("e", Context.class, Class.class);
-        showPhoto = viewerService.getMethod("h", media, loader.loadClass("asdy"), pagerType);
+        resolveService = loader.loadClass(names.services()).getMethod("e", Context.class, Class.class);
+        showPhoto = viewerService.getMethod("h", media, loader.loadClass(names.viewerOptions()), pagerType);
     }
 
     Collection load(Context context, int account, List<String> keys, CancellationSignal request)

@@ -114,6 +114,7 @@ final class EdgePanelController {
             ||!settings.edgeActions.administratorDevice.equals(next.edgeActions.administratorDevice)
             ||!settings.edgeActions.controls.equals(next.edgeActions.controls));
         settings=next; this.safetyAllowed=safetyAllowed;lastSettingsRevision=next.revision;
+        windowGuard.configure(next.edgePanelExcludedApps,next.edgePanelHideGames);
         windowGuard.active(safetyAllowed&&next.edgePanelEnabled);
         boolean previousCard=nativeConfig.card;
         nativeConfig=new NativeLiquidConfig(next.edgePanelNativeGlass,next.edgePanelTextTone);
@@ -549,7 +550,7 @@ private final android.graphics.Paint paint=new android.graphics.Paint(android.gr
         controlDetail=switch (entry) {
             case BULB -> new EdgeBulbControls(context,main,configured);
             case KEYBOARD -> new EdgeKeyboardControls(context,main,configured);
-            case POWER, TEXT -> new EdgePcControls(context,main,entry==EdgeControlList.Entry.TEXT,configured,this::closeImmediately);
+            case POWER, TEXT, DISPLAY -> new EdgePcControls(context,main,entry,configured,this::closeImmediately);
             case ADMINISTRATOR -> throw new AssertionError("Immediate action");
         };
         displayControlsPage(controlDetail.view());

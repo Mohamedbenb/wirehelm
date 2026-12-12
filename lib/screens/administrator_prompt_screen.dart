@@ -9,6 +9,7 @@ import '../services/wayland_access.dart';
 import '../ssh/ssh_session.dart';
 import '../widgets/edge_panel_control_toggle.dart';
 import '../widgets/wayland_access_button.dart';
+import '../widgets/password_field.dart';
 
 class AdministratorPromptScreen extends StatefulWidget {
   const AdministratorPromptScreen({
@@ -273,17 +274,10 @@ class _AdministratorPromptState extends State<AdministratorPromptScreen> {
                 ),
               ),
             if (showPassword) ...[
-              TextField(
+              PasswordField(
                 controller: _password,
                 focusNode: _passwordFocus,
                 enabled: !_busy,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                enableIMEPersonalizedLearning: false,
-                enableInteractiveSelection: false,
-                keyboardType: TextInputType.visiblePassword,
-                textInputAction: TextInputAction.done,
                 maxLength: 256,
                 decoration: const InputDecoration(
                   labelText: 'PC administrator password',

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show rootBundle;
+
 import '../models/device.dart';
 import '../ssh/ssh_session.dart';
 import 'remote_download_worker.dart';
@@ -205,9 +207,14 @@ $found
         'if root.is_symlink(): raise RuntimeError("The download journal directory must not be a symbolic link.")',
       )
       ..writeln('path = root / "${ota ? 'ota-worker-1.py' : 'worker-1.py'}"');
+    if (ota) bootstrap.writeln('sys.path.insert(0, str(root))');
     final sources = {
       'worker-1.py': remoteDownloadWorker,
       if (ota) 'ota-worker-1.py': remoteOtaWorker,
+      if (ota && !_installed.contains('ota-pipeline-v1.py'))
+        'ota-pipeline-v1.py': await rootBundle.loadString(
+          'assets/ota/ota_pipeline.py',
+        ),
     };
     for (final entry in sources.entries) {
       if (_installed.contains(entry.key)) continue;

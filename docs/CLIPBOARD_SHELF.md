@@ -1,5 +1,9 @@
 # Clipboard shelf
 
+## View the PC clipboard
+
+Open the CachyOS device in **Devices**, then choose **Tools → PC clipboard**. Wirehelm shows the entries in KDE Plasma’s current clipboard history, newest first, and refreshes while the screen is open and the phone app is in the foreground. Tap a text entry to see it in full or use **Copy to phone** for text up to 64 KiB. Image entries show the label and dimensions supplied by Plasma. Wirehelm reads the existing history through Klipper’s D-Bus service and holds the preview in memory.
+
 Open **Features → Clipboard shelf**. **Save copied items** is off by default. Enabling it captures subsequent text/image copies while the personal user is unlocked. The current clipboard is not imported. New screenshots can also be captured automatically as described below. Tap an entry to copy it, hold to view text or an image preview, and use the bookmark/delete controls to pin or remove it. Search and **Pinned only** are at the top of the shelf. Search matches the full saved text or source package.
 
 ## Retention and privacy

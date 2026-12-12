@@ -32,4 +32,12 @@ public class EdgeActionSettingsTest {
   String disabled=EdgeActionSettings.withControlVisibility(enabled,"administrator",false,"admin-pc");
   assertEquals("",new EdgeActionSettings(disabled).controlDevice("administrator"));
  }
+ @Test public void displayPresetsReuseTheConfiguredPcWithoutReplacingOtherControls() throws Exception {
+  String original="{\"pcDevice\":\"saved-pc\",\"controls\":[\"power\",\"text\"]}";
+  String enabled=EdgeActionSettings.withControlVisibility(original,"display",true,"different-pc");
+  EdgeActionSettings state=new EdgeActionSettings(enabled);
+  assertEquals(java.util.Arrays.asList("power","text","display"),state.controls);
+  assertEquals("saved-pc",state.controlDevice("display"));
+  assertEquals("saved-pc",state.controlDevice("power"));
+ }
 }

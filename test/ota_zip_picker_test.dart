@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_control/customization/local_customization.dart';
 import 'package:remote_control/models/device.dart';
@@ -29,10 +30,34 @@ class _Session extends SshSession {
     Duration? timeout,
   }) async {
     expect(command, 'python3 -');
+    final bootstrap = utf8.decode(input!);
     final match = RegExp(r'sys\.argv = \[str\(path\), "([^"]+)"\]')
-        .firstMatch(utf8.decode(input!));
+        .firstMatch(bootstrap);
     final request = jsonDecode(utf8.decode(base64Decode(match![1]!))) as Map;
-    if (request['action'] == 'list') return _reply({'jobs': []});
+    if (request['action'] == 'list') {
+      if (bootstrap.contains('path = root / "worker-1.py"')) {
+        return _reply({
+          'folder': '/home/test/Downloads',
+          'jobs': [
+            {
+              'id': 'verified',
+              'name': 'downloaded.zip',
+              'folder': '/home/test/Downloads',
+              'phase': 'complete',
+              'expectedSha256': 'b' * 64,
+              'actualSha256': 'b' * 64,
+            },
+            {
+              'id': 'unverified',
+              'name': 'other.zip',
+              'folder': '/home/test/Downloads',
+              'phase': 'complete',
+            },
+          ],
+        });
+      }
+      return _reply({'jobs': [], 'defaultSetup': '/home/test/avbroot-pixel10'});
+    }
     expect(request['action'], 'browse');
     final path = request['path'] as String;
     visited.add(path);
@@ -57,10 +82,39 @@ class _Session extends SshSession {
 }
 
 void main() {
+  testWidgets('local OTA preparation is available without an SSH session', (
+    tester,
+  ) async {
+    const ota = MethodChannel('remote_control/local_ota');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ota, (call) async {
+      expect(call.method, 'list');
+      return jsonEncode({'jobs': []});
+    });
+    messenger.setMockMethodCallHandler(LocalCustomization.channel, (_) async {
+      return jsonEncode({'device': 'frankel', 'kernelSuVersion': '3.3.1'});
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(ota, null);
+      messenger.setMockMethodCallHandler(LocalCustomization.channel, null);
+    });
+    await tester.pumpWidget(const MaterialApp(home: OtaPreparationScreen()));
+    await tester.pumpAndSettle();
+    expect(find.text('Prepare on this Pixel'), findsOneWidget);
+    expect(find.text('Choose signing key folder'), findsOneWidget);
+    expect(find.text('Choose OTA ZIP'), findsOneWidget);
+    expect(
+      find.text('Reconnect to this computer to manage preparation.'),
+      findsNothing,
+    );
+  });
+
   testWidgets('retry a stalled OTA folder and select a remote ZIP', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'ota_setup_desktop': 'C:/avbroot-pixel10',
+    });
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(LocalCustomization.channel, (
       call,
@@ -94,6 +148,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('/home/test/avbroot-pixel10'), findsOneWidget);
     await tester.tap(find.text('Choose OTA ZIP'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 16));
@@ -110,6 +165,19 @@ void main() {
     expect(session.visited, ['/C:/OTAs', '/C:/OTAs', '/C:/OTAs/November']);
     expect(find.text('/C:/OTAs/November/frankel.ZIP'), findsOneWidget);
     expect(find.text('a' * 64), findsNothing);
+    await tester.tap(find.text('Get stock OTA'));
+    await tester.pumpAndSettle();
+    expect(find.text('New OTA download'), findsOneWidget);
+    expect(find.text('Use OTA'), findsOneWidget);
+    await tester.tap(find.text('Use OTA'));
+    await tester.pumpAndSettle();
+    expect(find.text('/home/test/Downloads/downloaded.zip'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('b' * 64),
+      150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('b' * 64), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

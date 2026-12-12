@@ -4,13 +4,16 @@ Wirehelm combines SSH and remote device tools with optional customization for ro
 
 ## Find your way around
 
-Open **Remote devices** from Wirehelm’s home screen. A saved device has **Tools** for remote access and files, **Controls** for power and device settings, and **Commands** for saved commands. On a Raspberry Pi, open **Network & Pi health** and select a PC to see wake and desktop actions above the diagnostics.
+Use the bottom bar to switch between **Home**, **Devices**, and **Peripherals**. Open **Devices** and choose a saved host. A saved device has **Tools** for remote access and files, **Controls** for power and device settings, and **Commands** for saved commands. On a Raspberry Pi, open **Network & Pi health** and select a PC to see wake and desktop actions above the diagnostics.
 
 ## Features
 
 - SSH terminal, SFTP file transfers, saved commands, and remote desktop tools. For KDE keyboard access, Pi-assisted wake and display controls, see the [CachyOS desktop guide](docs/CACHYOS_DESKTOP.md).
+- [Infrastructure](docs/INFRASTRUCTURE.md) shows Linux system health, recorder history, processes and services. Pi workflows can wake a PC, connect, sign in and open its desktop.
+- [Firefox tabs](docs/FIREFOX_PRIVATE_TABS.md) manages encrypted backups of regular and private windows. Private window lists show tab counts only.
+- **Peripherals** reads and writes Redmi Buds 6 Active gestures with verification.
 - [Remote downloads](docs/REMOTE_DOWNLOADS.md) save URLs on a connected computer with persistent progress, pause/resume, and optional SHA-256 verification.
-- [Rooted OTA preparation](docs/OTA_PREPARATION.md) patches each full OTA with KernelSU and signs/verifies a new ZIP on the computer using existing keys.
+- [Rooted OTA preparation](docs/OTA_PREPARATION.md) patches each full OTA with KernelSU and signs/verifies a new ZIP on the PC or Pixel using existing keys, then prepares a verified Custota bundle.
 - An embedded Tailscale client and an authenticated, temporary [Remote ADB relay](docs/REMOTE_ADB.md).
 - Optional Pixel customization, including a network speed indicator, a glass edge launcher with app-specific shortcuts, a camera notification ring, and Notification Undo.
 - A [root file explorer](docs/ROOT_FILE_EXPLORER.md) with read-only browsing by default and time-limited, folder-specific writes.
